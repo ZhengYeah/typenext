@@ -274,7 +274,7 @@ var testInspectValueVTable = func() [96]uintptr {
 }()
 
 type testInspectPattern struct {
-	testTargetObject
+	testTargetText
 	selection *testInspectSelection
 	hr        uintptr
 	gets      int
@@ -289,6 +289,7 @@ var testInspectPatternVTable = [96]uintptr{
 		*out = &p.selection.comObject
 		return p.hr
 	}),
+	7: testTargetTextVTable[7],
 	8: syscall.NewCallback(func(p *testInspectPattern, out *int32) uintptr { *out = 1; return 0 }),
 }
 
@@ -357,7 +358,7 @@ func newTestInspectFixture(direct bool) *testInspectFixture {
 		enclosing:        f.focus,
 	}
 	f.array = &testInspectSelection{testTargetObject: testTargetRef(&testInspectSelectionVTable), caret: f.caret, count: 1}
-	f.pattern = &testInspectPattern{testTargetObject: testTargetRef(&testInspectPatternVTable), selection: f.array}
+	f.pattern = &testInspectPattern{testTargetText: testTargetText{testTargetObject: testTargetRef(&testInspectPatternVTable), document: f.boundary}, selection: f.array}
 	f.text, f.owner.text = &f.pattern.testTargetObject, &f.pattern.testTargetObject
 	if direct {
 		f.focus.text, f.focus.textHR = f.text, 0

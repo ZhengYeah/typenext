@@ -14,6 +14,21 @@ var iidTextChild = guid{A: 0x6552b038, B: 0xae05, C: 0x40c8, D: [8]byte{0xab, 0x
 type uiaTextTarget struct {
 	owner, pattern, boundary *comObject
 	focusID, ownerID, via    string
+	// document marks a boundary that is the focused field's own DocumentRange,
+	// rather than a child range inside another element's document.
+	document bool
+}
+
+var errOutsideField = errors.New("text range is outside the focused field")
+
+func documentRange(pattern *comObject) (*comObject, error) {
+	var document *comObject
+	hr := comCall(pattern, 7, uintptr(unsafe.Pointer(&document)))
+	if failed(hr) || document == nil {
+		release(document)
+		return nil, fmt.Errorf("TextPattern.DocumentRange unavailable (0x%08x)", uint32(hr))
+	}
+	return document, nil
 }
 
 func (t *uiaTextTarget) close() {
@@ -51,6 +66,13 @@ func resolveTextTarget(ctx context.Context, a, el *comObject) (_ *uiaTextTarget,
 	if t.pattern != nil {
 		comCall(el, 1) // Retain the owner separately from the caller's focused element.
 		t.owner, t.ownerID = el, t.focusID
+		// A browser range can move past its field into the surrounding page.
+		// Unrelated page updates would then look like edits, and page text would be sent as context.
+		t.boundary, err = documentRange(t.pattern)
+		if err != nil {
+			return nil, err
+		}
+		t.document = true
 		return t, nil
 	}
 	if err = ctx.Err(); err != nil {
@@ -142,7 +164,71 @@ func rangeWithinBoundary(r, boundary *comObject) error {
 		return err
 	}
 	if start < 0 || end > 0 || order > 0 {
-		return errors.New("text range is outside the focused field")
+		return errOutsideField
+	}
+	return nil
+}
+
+// scopeCaret returns an owned caret range inside the boundary.
+// Chromium reports a caret after the last character as one position beyond the end of the field, with no text between them.
+// Accept only that equivalent position: one character back from the caret and from the field's end must be the same place.
+// No text is read here.
+func scopeCaret(caret, boundary *comObject) (*comObject, error) {
+	err := rangeWithinBoundary(caret, boundary)
+	if err == nil {
+		return cloneRange(caret)
+	}
+	if !errors.Is(err, errOutsideField) {
+		return nil, err
+	}
+	after, err := compareEndpoint(caret, 0, boundary, 1)
+	if err != nil {
+		return nil, err
+	}
+	if after <= 0 {
+		return nil, errOutsideField
+	}
+	end, err := cloneRange(boundary)
+	if err != nil {
+		return nil, err
+	}
+	hr := comCall(end, 15, 0, uintptr(unsafe.Pointer(boundary)), 1) // MoveEndpointByRange: collapse to the end
+	if failed(hr) {
+		err = fmt.Errorf("text boundary MoveEndpointByRange failed (0x%08x)", uint32(hr))
+	} else if err = rangeWithinBoundary(end, boundary); err == nil {
+		err = samePrecedingCharacter(caret, end)
+	}
+	if err != nil {
+		release(end)
+		return nil, err
+	}
+	return end, nil
+}
+
+func samePrecedingCharacter(a, b *comObject) error {
+	var probes [2]*comObject
+	for i, r := range []*comObject{a, b} {
+		probe, err := cloneRange(r)
+		if err != nil {
+			return err
+		}
+		defer release(probe)
+		var moved int32
+		hr := comCall(probe, 14, 0, 0, ^uintptr(0), uintptr(unsafe.Pointer(&moved))) // Start, Character, -1
+		if failed(hr) {
+			return fmt.Errorf("TextRange.MoveEndpointByUnit failed (0x%08x)", uint32(hr))
+		}
+		if moved != -1 {
+			return errOutsideField
+		}
+		probes[i] = probe
+	}
+	comparison, err := compareEndpoint(probes[0], 0, probes[1], 0)
+	if err != nil {
+		return err
+	}
+	if comparison != 0 {
+		return errOutsideField
 	}
 	return nil
 }
@@ -177,7 +263,7 @@ func verifyTextTarget(ctx context.Context, a, el *comObject, expected *uiaTextTa
 	if current.identity() != expected.identity() {
 		return errors.New("textbox or text container changed while reading; try again")
 	}
-	if expected.boundary != nil {
+	if !expected.document {
 		same, err := compareRangeEndpoints(expected.boundary, current.boundary)
 		if err != nil {
 			return err
@@ -191,9 +277,11 @@ func verifyTextTarget(ctx context.Context, a, el *comObject, expected *uiaTextTa
 		return err
 	}
 	defer release(fresh)
-	if err = rangeWithinBoundary(fresh, current.boundary); err != nil {
+	scoped, err := scopeCaret(fresh, current.boundary)
+	if err != nil {
 		return err
 	}
+	release(scoped)
 	_, err = caretEditability(a, el, fresh)
 	return err
 }

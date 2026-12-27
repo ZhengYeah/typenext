@@ -154,7 +154,28 @@ var testTargetAutomationVTable = [96]uintptr{
 	}),
 }
 
+type testTargetText struct {
+	testTargetObject
+	document   *testTargetRange
+	documentHR uintptr
+}
+
+var testTargetTextVTable = [96]uintptr{
+	1: testTargetAddRef,
+	2: testTargetRelease,
+	7: syscall.NewCallback(func(p *testTargetText, out **comObject) uintptr {
+		if p.document != nil {
+			p.document.refs++
+			*out = &p.document.comObject
+		}
+		return p.documentHR
+	}),
+}
+
 type testTargetRangeProvider struct {
+	// Chromium reports a caret after the last character one position beyond the field.
+	// Moving back from there gives the same place as moving back from the field's end.
+	pastEnd int32
 	text                   []uint16
 	unit                   int32
 	compareHR, moveRangeHR uintptr
@@ -233,6 +254,10 @@ var testTargetRangeVTable = [96]uintptr{
 			position = &r.end
 		}
 		old := *position
+		if r.provider.pastEnd != 0 && old == r.provider.pastEnd && int32(count) < 0 {
+			*position--
+			old--
+		}
 		*position += int32(count) * r.provider.unit
 		if *position < 0 {
 			*position = 0
@@ -259,6 +284,7 @@ type testTargetFixture struct {
 	automation   *testTargetAutomation
 	focus, owner *testTargetElement
 	text         *testTargetObject
+	pattern      *testTargetText
 	child        *testTargetChild
 	value        *testTargetValue
 	boundary     *testTargetRange
@@ -273,12 +299,13 @@ func newTestTargetFixture() *testTargetFixture {
 		automation: &testTargetAutomation{testTargetObject: testTargetRef(&testTargetAutomationVTable)},
 		focus:      &testTargetElement{testTargetObject: testTargetRef(&testTargetElementVTable), id: 1, focus: 1, enabled: 1},
 		owner:      &testTargetElement{testTargetObject: testTargetRef(&testTargetElementVTable), id: 2, enabled: 1},
-		text:       &testTargetObject{comObject: comObject{VTable: &[96]uintptr{1: testTargetAddRef, 2: testTargetRelease}}, refs: 1},
+		pattern:    &testTargetText{testTargetObject: testTargetRef(&testTargetTextVTable)},
 		child:      &testTargetChild{testTargetObject: testTargetRef(&testTargetChildVTable)},
 		value:      &testTargetValue{testTargetObject: testTargetRef(&testTargetValueVTable)},
 		boundary:   &testTargetRange{testTargetObject: testTargetRef(&testTargetRangeVTable), provider: &testTargetRangeProvider{unit: 1}, start: 10, end: 30},
 	}
 	f.focus.child, f.focus.value, f.focus.textHR = f.child, f.value, 0x80004002
+	f.text, f.pattern.document = &f.pattern.testTargetObject, f.boundary
 	f.owner.text = f.text
 	f.child.container, f.child.boundary = f.owner, f.boundary
 	f.boundary.enclosing = f.focus
@@ -311,7 +338,7 @@ func TestResolveTextTargetPrefersFocusedTextPattern(t *testing.T) {
 	if err != nil {
 		t.Fatalf("direct target: %v", err)
 	}
-	if target.owner != &f.focus.comObject || target.pattern != &f.text.comObject || target.boundary != nil {
+	if target.owner != &f.focus.comObject || target.pattern != &f.text.comObject || target.boundary != &f.boundary.comObject || !target.document {
 		t.Errorf("did not retain the focused element's direct text pattern: %+v", target)
 	}
 	for _, id := range f.focus.patternCalls {
@@ -321,6 +348,72 @@ func TestResolveTextTargetPrefersFocusedTextPattern(t *testing.T) {
 	}
 	target.close()
 	f.assertReleased(t)
+}
+
+func TestResolveTextTargetRequiresDocumentRange(t *testing.T) {
+	for name, change := range map[string]func(*testTargetFixture){
+		"missing":               func(f *testTargetFixture) { f.pattern.document = nil },
+		"failed with reference": func(f *testTargetFixture) { f.pattern.documentHR = 0x80004005 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newTestTargetFixture()
+			f.focus.text, f.focus.textHR = f.text, 0
+			change(f)
+			target, err := resolveTextTarget(context.Background(), &f.automation.comObject, &f.focus.comObject)
+			if target != nil || err == nil || !strings.Contains(err.Error(), "DocumentRange") {
+				t.Errorf("target without a field boundary = %p, %v", target, err)
+			}
+			f.assertReleased(t)
+		})
+	}
+}
+
+func TestScopeCaretAcceptsOnlyPositionsInsideField(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		offset, want int32 // relative to the field start; the field has 12 characters
+		pastEnd      bool
+		wantError    bool
+		change       func(*testTargetRangeProvider)
+	}{
+		{name: "field start", offset: 0, want: 0},
+		{name: "middle", offset: 7, want: 7},
+		{name: "field end", offset: 12, want: 12},
+		{name: "Chromium end", offset: 13, want: 12, pastEnd: true},
+		{name: "neighboring text", offset: 13, wantError: true},
+		{name: "beyond Chromium end", offset: 14, pastEnd: true, wantError: true},
+		{name: "before field", offset: -1, wantError: true},
+		{name: "comparison failed", offset: 13, pastEnd: true, wantError: true, change: func(p *testTargetRangeProvider) { p.compareHR = 0x80004005 }},
+		{name: "boundary movement failed", offset: 13, pastEnd: true, wantError: true, change: func(p *testTargetRangeProvider) { p.moveRangeHR = 0x80004005 }},
+		{name: "boundary movement ignored", offset: 13, pastEnd: true, wantError: true, change: func(p *testTargetRangeProvider) { p.ignoreBoundaryMove = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			caret, boundary := newTestBoundedCaret(1)
+			start, end := boundary.start, boundary.end
+			caret.start, caret.end = start+tc.offset, start+tc.offset
+			if tc.pastEnd {
+				caret.provider.pastEnd = end + 1
+			}
+			if tc.change != nil {
+				tc.change(caret.provider)
+			}
+			scoped, err := scopeCaret(&caret.comObject, &boundary.comObject)
+			if (err != nil) != tc.wantError || (err != nil) != (scoped == nil) {
+				t.Fatalf("scoped caret = %p, %v; want error=%v", scoped, err, tc.wantError)
+			}
+			if err == nil {
+				got := (*testTargetRange)(unsafe.Pointer(scoped))
+				if got.start != start+tc.want || got.end != start+tc.want {
+					t.Errorf("scoped caret = [%d,%d], want field offset %d", got.start-start, got.end-start, tc.want)
+				}
+				release(scoped)
+			}
+			if len(caret.provider.reads) != 0 {
+				t.Error("caret scoping read text")
+			}
+			assertBoundedCaretUnchanged(t, caret, boundary, start+tc.offset, start, end)
+		})
+	}
 }
 
 func TestResolveTextTargetUsesVerifiedChildBoundary(t *testing.T) {
@@ -333,7 +426,7 @@ func TestResolveTextTargetUsesVerifiedChildBoundary(t *testing.T) {
 		if err != nil {
 			t.Fatalf("TextChild target (no interface=%v): %v", noInterface, err)
 		}
-		if target.owner != &f.owner.comObject || target.pattern != &f.text.comObject || target.boundary != &f.boundary.comObject {
+		if target.owner != &f.owner.comObject || target.pattern != &f.text.comObject || target.boundary != &f.boundary.comObject || target.document {
 			t.Errorf("TextChild resolved the wrong owner or field range: %+v", target)
 		}
 		if target.focusID == "" || target.ownerID == "" || target.focusID == target.ownerID {

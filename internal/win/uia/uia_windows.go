@@ -249,9 +249,6 @@ func (w *Worker) readContext(ctx context.Context, a *comObject, c core.Config, p
 		return result, err
 	}
 	defer func() { release(caret) }()
-	if err = rangeWithinBoundary(caret, target.boundary); err != nil {
-		return result, err
-	}
 	source := target.via + " selection"
 	// Prefer TextPattern2's active caret when available,
 	// but still require a collapsed selection above so accepting can never replace selected text.
@@ -277,11 +274,17 @@ func (w *Worker) readContext(ctx context.Context, a *comObject, c core.Config, p
 	if _, err = caretEditability(a, el, caret); err != nil {
 		return result, err
 	}
-	prefix, err := readCaretSideWithin(ctx, caret, target.boundary, 0, c.PrefixChars)
+	// Read and position within the field; keep the provider's own caret for selection checks.
+	scoped, err := scopeCaret(caret, target.boundary)
 	if err != nil {
 		return result, err
 	}
-	suffix, err := readCaretSideWithin(ctx, caret, target.boundary, 1, c.SuffixChars)
+	defer release(scoped)
+	prefix, err := readCaretSideWithin(ctx, scoped, target.boundary, 0, c.PrefixChars)
+	if err != nil {
+		return result, err
+	}
+	suffix, err := readCaretSideWithin(ctx, scoped, target.boundary, 1, c.SuffixChars)
 	if err != nil {
 		return result, err
 	}
@@ -290,12 +293,12 @@ func (w *Worker) readContext(ctx context.Context, a *comObject, c core.Config, p
 		var ok bool
 		x, y, h, ok = w.host.NativeCaret(window)
 		if !ok {
-			if r, yes := rangeRect(caret); yes {
+			if r, yes := rangeRect(scoped); yes {
 				x, y, h, ok = r.Left, r.Bottom, r.Bottom-r.Top, true
 			}
 		}
 		if !ok {
-			x, y, h, ok = adjacentCaretPositionWithin(ctx, caret, target.boundary)
+			x, y, h, ok = adjacentCaretPositionWithin(ctx, scoped, target.boundary)
 		}
 		if err = ctx.Err(); err != nil {
 			return result, err
@@ -333,11 +336,11 @@ func (w *Worker) readContext(ctx context.Context, a *comObject, c core.Config, p
 	// Prefer an exact offset derived entirely from this read; retain a range only when needed.
 	// Update identity only after selection validation.
 	var caretID string
-	if target.boundary == nil {
-		caretID, err = identity.identifyInPattern(window, id, pat, caret)
+	if target.document {
+		caretID, err = identity.identifyInPattern(window, id, pat, scoped)
 	} else {
 		// Retain a scoped caret instead of deriving an offset from the parent page.
-		caretID, err = identity.identify(window, id, caret)
+		caretID, err = identity.identify(window, id, scoped)
 	}
 	if err != nil {
 		return result, err

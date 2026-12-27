@@ -102,10 +102,10 @@ func inspectUIAElement(ctx context.Context, a, el *comObject, r *uiaInspection) 
 	}
 	defer target.close()
 	r.add("Text source", target.via)
-	if target.boundary != nil {
-		r.add("Read scope", "TextChild enclosing range")
-	} else {
+	if target.document {
 		r.add("Read scope", "Focused control")
+	} else {
+		r.add("Read scope", "TextChild enclosing range")
 	}
 	selection, err := scalar(target.pattern, 8) // IUIAutomationTextPattern::get_SupportedTextSelection
 	if err != nil {
@@ -123,9 +123,11 @@ func inspectUIAElement(ctx context.Context, a, el *comObject, r *uiaInspection) 
 	}
 	defer release(caret)
 	r.add("Selection", "One collapsed range")
-	if err = rangeWithinBoundary(caret, target.boundary); err != nil {
+	scoped, err := scopeCaret(caret, target.boundary)
+	if err != nil {
 		return fmt.Errorf("caret scope verification: %w", err)
 	}
+	release(scoped)
 	source, err := caretEditability(a, el, caret)
 	if err != nil {
 		return fmt.Errorf("caret editability: %w", err)

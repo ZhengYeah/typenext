@@ -16,6 +16,8 @@ type testPositionProvider struct {
 	clones          []*testPositionRange
 	failure         string
 	forbiddenCalls  int
+	page            int32 // characters before the document that ranges can enter
+	promote         int32 // movement stops only at multiples of this unit
 }
 
 type testPositionRange struct {
@@ -102,8 +104,11 @@ var testPositionRangeVTable = [96]uintptr{
 		}
 		old := r.start
 		r.start += int32(count)
-		if r.start < p.document.start {
-			r.start = p.document.start
+		if p.promote != 0 {
+			r.start -= r.start % p.promote
+		}
+		if r.start < p.document.start-p.page {
+			r.start = p.document.start - p.page
 		}
 		if r.start > p.document.end {
 			r.start = p.document.end
@@ -224,6 +229,34 @@ func TestStableCaretOffsetLimitExhaustion(t *testing.T) {
 		t.Fatal("exhausted probe should stop before attempting the roundtrip")
 	}
 	p.assertOwnership(t, 100, maxStableCaretOffset+1)
+}
+
+// Browser ranges continue into the page before the focused field.
+// The page length must not affect the caret identity.
+func TestStableCaretOffsetWithinSurroundingPage(t *testing.T) {
+	for _, page := range []int32{1, 50, 5000, 20000} {
+		for _, offset := range []int32{0, 1, 2, 20, 63, 64, 65, 1000, 4097, maxStableCaretOffset - 1, maxStableCaretOffset} {
+			p := newTestPositionProvider(30000, offset)
+			p.page = page
+			id, ok := stableCaretOffset(&p.comObject, &p.caret.comObject)
+			if want := fmt.Sprintf("uia-offset:%d", offset); !ok || id != want {
+				t.Errorf("page %d: offset = %q, %v; want %q", page, id, ok, want)
+			}
+			if len(p.clones) > 32 {
+				t.Errorf("page %d offset %d needed %d probes", page, offset, len(p.clones))
+			}
+			p.assertOwnership(t, 30000, offset)
+		}
+	}
+}
+
+func TestStableCaretOffsetRejectsInexactPageMovement(t *testing.T) {
+	p := newTestPositionProvider(30002, 21) // The start is not on a unit boundary.
+	p.page, p.promote = 5000, 4
+	if id, ok := stableCaretOffset(&p.comObject, &p.caret.comObject); ok || id != "" {
+		t.Fatalf("inexact movement accepted: %q, %v", id, ok)
+	}
+	p.assertOwnership(t, 30002, 21)
 }
 
 func TestStableCaretOffsetRejectsMissingInterfaces(t *testing.T) {

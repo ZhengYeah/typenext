@@ -80,9 +80,9 @@ func (a *app) openAPI(newModel bool) {
 		}
 		selectCombo(h, index)
 	}
-	h := control("STATIC", "API connection", 0, 24, 24, contentWidth, 32, 0)
+	h := control("STATIC", "API connection", 0, 24, 24, contentWidth, 36, 0)
 	pSendMessage.Call(h, 0x30, a.heading, 1)
-	label("Connect a local model or HTTPS API. Choose saved models on the main page.", 24, 64, contentWidth, 22)
+	label("Connect a local model or HTTPS API. Choose saved models on the main page.", 24, 64, contentWidth, 24)
 	a.separatorIn(a.apiWindow, 24, 96, contentWidth)
 
 	a.sectionLabel(a.apiWindow, "1  Connection", 24, 118, contentWidth, 24)

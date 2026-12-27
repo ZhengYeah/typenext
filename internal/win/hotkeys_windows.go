@@ -165,9 +165,9 @@ func (a *app) openShortcuts() {
 		fieldX       = 176
 		fieldWidth   = contentRight - fieldX
 	)
-	heading := control("STATIC", "Keyboard shortcuts", 0, 24, 20, contentWidth, 34, 0)
+	heading := control("STATIC", "Keyboard shortcuts", 0, 24, 20, contentWidth, 36, 0)
 	pSendMessage.Call(heading, 0x30, a.heading, 1)
-	control("STATIC", "Type a shortcut such as Ctrl+Space, or None to disable it.\r\nTab accepts suggestions by default; the extra accept key is optional.", 0, 24, 62, contentWidth, 40, 0)
+	control("STATIC", "Type a shortcut such as Ctrl+Space, or None to disable it.\r\nTab accepts suggestions by default; the extra accept key is optional.", 0, 24, 62, contentWidth, 48, 0)
 	a.separatorIn(a.hotkeyWindow, 24, 116, contentWidth)
 	for i, field := range []struct{ label, value string }{
 		{"Suggest", a.cfg.SuggestHotkey}, {"Extra accept key", a.cfg.AcceptHotkey}, {"Pause / resume", a.cfg.PauseHotkey},
@@ -177,7 +177,7 @@ func (a *app) openShortcuts() {
 		control("EDIT", field.value, ctrlHotkeySuggest+i, fieldX, y, fieldWidth, 28, 0x10080)
 		a.statusText(a.hotkeyWindow, "", ctrlHotkeyStatus1+i, fieldX, y+34, fieldWidth, 44)
 	}
-	control("STATIC", "Extra shortcuts must include Ctrl or Alt. Change Tab acceptance in the main window.\r\nClick Apply to save and activate your choices.", 0, 24, 394, contentWidth, 40, 0)
+	control("STATIC", "Extra shortcuts must include Ctrl or Alt. Change Tab acceptance in the main window.\r\nClick Apply to save and activate your choices.", 0, 24, 394, contentWidth, 48, 0)
 	a.separatorIn(a.hotkeyWindow, 24, 448, contentWidth)
 	control("BUTTON", "Apply shortcuts", idHotkeyApply, 24, 464, 152, 32, 0x10000)
 	control("BUTTON", "Reset fields to defaults", idHotkeyDefaults, 188, 464, 226, 32, 0x10000)

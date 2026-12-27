@@ -1,2 +1,8 @@
 // Keep resource ID 1 in sync with the application's icon loader.
 1 ICON "typenext.ico"
+
+// Resource type 24 is RT_MANIFEST. It selects the themed Windows controls.
+1 24 "typenext.manifest"
+
+// The build scripts do not compile this file. After changing it, run from assets:
+// windres -O coff -F pe-x86-64 typenext.rc ../cmd/typenext/icon_windows_amd64.syso

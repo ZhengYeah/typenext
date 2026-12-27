@@ -90,6 +90,7 @@ type app struct {
 	autoArmed                                            bool
 	lastForeground                                       uintptr
 	overlayModel, overlayText, overlayFooter             string
+	overlayWidth                                         int
 	inspectAt                                            time.Time
 	trayMessage                                          uint32
 	scale                                                float64
@@ -280,13 +281,13 @@ func (a *app) separator(x, y, w int) {
 }
 
 func (a *app) buildSettings() {
-	h := a.label("TypeNext", 24, 20, 280, 32)
+	h := a.label("TypeNext", 24, 20, 280, 36)
 	pSendMessage.Call(h, 0x30, a.heading, 1)
 	a.button("Shortcuts…", idHotkeys, 376, 24, 128)
 	a.button("Pause", idPause, 520, 24, 96)
 	a.button("Quit", idQuit, 632, 24, 96)
 	a.refreshPauseUI()
-	a.label("Writing completion  /  Local model or API  /  "+core.Version, 24, 64, 704, 22)
+	a.label("Writing completion  /  Local model or API  /  "+core.Version, 24, 64, 704, 24)
 	a.separator(24, 96, 704)
 	a.sectionLabel(a.window, "1  Connect a model", 24, 118, 704, 24)
 	a.label("Saved model", 24, 156, 100, 24)
@@ -312,7 +313,7 @@ func (a *app) buildSettings() {
 	pSendMessage.Call(h, 0x30, a.smallFont, 1)
 	a.separator(24, 572, 704)
 	a.button("Test model", idTest, 24, 588, 164)
-	a.button("Open text pad", idPad, 204, 588, 164)
+	a.button("Open test pad", idPad, 204, 588, 164)
 	a.button("Inspect in 3s", idInspect, 384, 588, 164)
 	a.button("Save settings", idSave, 564, 588, 164)
 	a.statusLabel = a.statusText(a.window, "", 0, 24, 636, 704, 44)
@@ -580,6 +581,7 @@ func (a *app) toggle() {
 	a.enabled = !a.enabled
 	a.invalidate(false)
 	a.refreshPauseUI()
+	a.updateTray()
 	if a.enabled {
 		a.notify("TypeNext resumed. Only approved textboxes can be read.")
 	} else {
@@ -589,12 +591,16 @@ func (a *app) toggle() {
 
 func (a *app) refreshPauseUI() {
 	if button := a.controls[idPause]; button != 0 {
-		text := "Resume"
-		if a.enabled {
-			text = "Pause"
-		}
-		setControlText(button, text)
+		setControlText(button, a.pauseAction())
 	}
+}
+
+// The main button and tray menu name the action that a click performs.
+func (a *app) pauseAction() string {
+	if a.enabled {
+		return "Pause"
+	}
+	return "Resume"
 }
 func (a *app) tick() {
 	fg := foreground()
@@ -945,12 +951,19 @@ func (a *app) trayMessageValue() {
 	v, _, _ := pRegisterWindowMessage.Call(uintptr(unsafe.Pointer(u16("TaskbarCreated"))))
 	a.trayMessage = uint32(v)
 }
+func (a *app) trayTip() string {
+	if !a.enabled {
+		return "TypeNext — paused"
+	}
+	return "TypeNext — local or API completion"
+}
 func (a *app) trayData() notifyIconData {
 	d := notifyIconData{Size: uint32(unsafe.Sizeof(notifyIconData{})), Window: a.window, ID: 1, Flags: 7, Callback: wmTray, Icon: a.smallIcon}
-	copy(d.Tip[:], syscall.StringToUTF16("TypeNext — local or API completion"))
+	copy(d.Tip[:], syscall.StringToUTF16(a.trayTip()))
 	return d
 }
 func (a *app) addTray()    { d := a.trayData(); pShellNotifyIcon.Call(0, uintptr(unsafe.Pointer(&d))) }
+func (a *app) updateTray() { d := a.trayData(); pShellNotifyIcon.Call(1, uintptr(unsafe.Pointer(&d))) }
 func (a *app) removeTray() { d := a.trayData(); pShellNotifyIcon.Call(2, uintptr(unsafe.Pointer(&d))) }
 func (a *app) notify(s string) {
 	a.setStatus(s)
@@ -969,7 +982,7 @@ func (a *app) trayMenu() {
 	for _, item := range []struct {
 		id   int
 		text string
-	}{{idSave, "Open settings"}, {idAPI, "API settings…"}, {idHotkeys, "Shortcuts…"}, {idPad, "Open test pad"}, {idPause, "Pause / resume"}, {idQuit, "Quit TypeNext"}} {
+	}{{idSave, "Open settings"}, {idAPI, "API settings…"}, {idHotkeys, "Shortcuts…"}, {idPad, "Open test pad"}, {idPause, a.pauseAction()}, {idQuit, "Quit TypeNext"}} {
 		pAppendMenu.Call(menu, 0, uintptr(item.id), uintptr(unsafe.Pointer(u16(item.text))))
 	}
 	var p point
@@ -991,6 +1004,38 @@ func (a *app) hideOverlay() {
 	a.overlayModel = ""
 	a.overlayText = ""
 	a.overlayFooter = ""
+	a.overlayWidth = 0
+}
+
+// overlayContent returns the side padding and the widest usable text row.
+func (a *app) overlayContent() (padding, maximum int) {
+	padding = a.s(18)
+	return padding, a.s(560) - 2*padding
+}
+
+// overlaySize fits the preview to its text and footer row, up to 560 pixels.
+// Measuring uses the same fonts and wrapping as paintOverlay. The width never
+// shrinks while a preview is visible, so streamed text does not make it jitter.
+func (a *app) overlaySize(model, text, footer string) (width, height int) {
+	dc, _, _ := pGetDC.Call(a.overlay)
+	defer pReleaseDC.Call(a.overlay, dc)
+	padding, maximum := a.overlayContent()
+	measure := func(text string, font, flags uintptr) (int, int) {
+		old, _, _ := pSelectObject.Call(dc, font)
+		defer pSelectObject.Call(dc, old)
+		r := rect{Right: int32(maximum)}
+		pDrawText.Call(dc, uintptr(unsafe.Pointer(u16(text))), ^uintptr(0), uintptr(unsafe.Pointer(&r)), flags|0x400|0x800)
+		return int(r.Right), int(r.Bottom)
+	}
+	content, textHeight := measure(text, a.font, 0x10)
+	row, _ := measure(footer, a.smallFont, 0x20)
+	if model != "" {
+		modelWidth, _ := measure(model, a.smallFont, 0x20)
+		row += a.s(16) + min(modelWidth, maximum/3)
+	}
+	width = max(min(max(content, row), maximum)+2*padding, a.overlayWidth)
+	height = min(max(textHeight+a.s(56), a.s(80)), a.s(420))
+	return width, height
 }
 func (a *app) showOverlay(s core.TextContext, model, text, footer string) {
 	a.overlayModel = model
@@ -999,21 +1044,8 @@ func (a *app) showOverlay(s core.TextContext, model, text, footer string) {
 	if a.overlay == 0 {
 		return
 	}
-	width := a.s(560)
-	// Measure actual wrapped text in the same font used for painting.
-	dc, _, _ := pGetDC.Call(a.overlay)
-	old, _, _ := pSelectObject.Call(dc, a.font)
-	r := rect{0, 0, int32(width - a.s(36)), 0}
-	pDrawText.Call(dc, uintptr(unsafe.Pointer(u16(text))), ^uintptr(0), uintptr(unsafe.Pointer(&r)), 0x400|0x10|0x800)
-	pSelectObject.Call(dc, old)
-	pReleaseDC.Call(a.overlay, dc)
-	height := int(r.Bottom) + a.s(56)
-	if height < a.s(80) {
-		height = a.s(80)
-	}
-	if height > a.s(420) {
-		height = a.s(420)
-	}
+	width, height := a.overlaySize(model, text, footer)
+	a.overlayWidth = width
 	x, y := int(s.X), int(s.Y)+a.s(6)
 	caretRect := rect{s.X, s.Y, s.X + 2, s.Y + 2}
 	monitor, _, _ := pMonitorFromRect.Call(uintptr(unsafe.Pointer(&caretRect)), 2)
@@ -1056,7 +1088,8 @@ func (a *app) paintOverlay(w uintptr) {
 		pDrawText.Call(dc, uintptr(unsafe.Pointer(u16(text))), ^uintptr(0), uintptr(unsafe.Pointer(&r)), flags|0x800)
 		return r
 	}
-	pad := int32(a.s(18))
+	padding, maximum := a.overlayContent()
+	pad := int32(padding)
 	draw(a.overlayText, rect{pad, int32(a.s(16)), bounds.Right - pad, bounds.Bottom - int32(a.s(40))}, a.font, overlayForeground, 0x10)
 	footer := rect{pad, bounds.Bottom - int32(a.s(28)), bounds.Right - pad, bounds.Bottom - int32(a.s(7))}
 	// Share one quiet footer row. Reserve the instruction width first so
@@ -1066,7 +1099,7 @@ func (a *app) paintOverlay(w uintptr) {
 		hint := draw(a.overlayFooter, rect{}, a.smallFont, overlayMuted, 0x20|0x400)
 		gap := int32(a.s(16))
 		available := max(0, footer.Right-footer.Left-hint.Right-gap)
-		modelWidth := min(measured.Right, (footer.Right-footer.Left)/3, available)
+		modelWidth := min(measured.Right, int32(maximum/3), available)
 		modelRect := rect{footer.Right - modelWidth, footer.Top, footer.Right, footer.Bottom}
 		draw(a.overlayModel, modelRect, a.smallFont, overlayMuted, 0x20|0x2|0x8000)
 		footer.Right = modelRect.Left - gap

@@ -83,9 +83,9 @@ The Windows application's coordinator is [internal/win/app_windows.go](../intern
 | `windowProc()` | Dispatch control commands, global hotkeys, timer ticks, background jobs, tray actions, and painting/window lifecycle messages. |
 | `keyboardProc()` / `app.consumeAcceptedTab()` | Detect user keyboard activity, skip injected events/owned shortcuts, handle Escape and Tab acceptance, and consume an accepted Tab's repeats until key release. |
 | `mouseProc()` | Invalidate the current request on relevant mouse button/wheel activity. |
-| `app.trayMessageValue()`, `trayData()`, `addTray()`, `removeTray()`, `trayMenu()`, `showSettings()` | Register tray recovery messages, manage tray resources/menu actions, and reopen settings. |
+| `app.trayMessageValue()`, `trayTip()`, `trayData()`, `addTray()`, `updateTray()`, `removeTray()`, `trayMenu()`, `showSettings()` | Register tray recovery messages, keep the tray tooltip and Pause/Resume action in sync with the paused state, manage tray resources/menu actions, and reopen settings. |
 | `app.setStatus()` / `notify()` | Update status text and show tray notifications. |
-| `app.showOverlay()` / `paintOverlay()` / `hideOverlay()` | Size and position the preview within the monitor work area, paint suggestion/model/instruction text, and clear it. The preview does not take keyboard focus. |
+| `app.overlaySize()` / `showOverlay()` / `paintOverlay()` / `hideOverlay()` | Fit the preview to its text and footer (up to 560 unscaled pixels, never shrinking while visible), position it within the monitor work area, paint suggestion/model/instruction text, and clear it. The preview does not take keyboard focus. |
 
 The other Windows interaction and settings files support that coordinator:
 
@@ -148,6 +148,8 @@ The existing Windows test files cover native structures, accessibility contracts
 | [internal/win/automatic_status_windows_test.go](../internal/win/automatic_status_windows_test.go) | `TestAutomaticStatusExplainsSavedButBlockedDelay`: displays an explanation when saved automatic settings cannot currently trigger remote requests. |
 | [internal/win/com/com_windows_test.go](../internal/win/com/com_windows_test.go) | `TestCOMCallArguments`: validates COM argument forwarding and HRESULT handling with fake vtables. `BenchmarkCOMCall`: measures wrapper overhead. |
 | [internal/win/pad_windows_test.go](../internal/win/pad_windows_test.go) | Checks that the production `createPadEdit()` control is initialized in plain-text mode. |
+| [internal/win/layout_windows_test.go](../internal/win/layout_windows_test.go) | `TestMainSettingsTextIsNotClipped`: main-window labels fit their text at display scales from 100% to 300%. `TestPreviewWidthFitsContent`: preview width follows its content, stays within the limit, and does not shrink while visible. |
+| [cmd/typenext/resources_windows_test.go](../cmd/typenext/resources_windows_test.go) | `TestEmbeddedManifestMatchesSource`: the checked-in resource object contains the current manifest. |
 | [internal/win/uia/pad_windows_test.go](../internal/win/uia/pad_windows_test.go) | `TestPadAccessibilityText`: creates a hidden Windows editor fixture and checks UIA text-pattern access, prefix/suffix reads, Unicode, and selection state. `testPadControl()` / `readTestPadRanges()` provide native-control helpers within the UIA package. |
 | [internal/win/powerpoint_windows_test.go](../internal/win/powerpoint_windows_test.go) | `TestPowerPointBoundedContext` and `TestPowerPointContextEdgesAndUnicode`: bounded Office text reads. `TestPowerPointRejectsUnsafeSelectionsBeforeText` and `TestPowerPointRejectsClampedRangeBeforeText`: reject unsupported/ambiguous reads. `TestPowerPointCaretIdentitySeparatesPositions`, `TestPowerPointDispatchABI`, and `TestPowerPointGeometryConvertsPointsToScreen`: identity, dispatch layout, and geometry. Uses fake Office dispatch objects rather than a live presentation. |
 | [internal/win/secrets_windows_test.go](../internal/win/secrets_windows_test.go) | `TestDPAPIEndpointBoundRoundTrip`: real DPAPI encrypt/decrypt and endpoint binding. `TestDPAPIRejectsBadInputs`: rejects invalid key/ciphertext inputs. |
@@ -172,9 +174,10 @@ Repository support files provide build, packaging, configuration examples, and d
 | [scripts/build.sh](../scripts/build.sh) | Runs portable core tests/vet, vets Windows sources, and cross-builds `TypeNext.exe` for Windows x64. It does not execute Windows UI tests on the host. |
 | [.github/workflows/build.yml](../.github/workflows/build.yml) | GitHub Actions workflow for pushes, pull requests, and manual dispatch. Runs the PowerShell build on Windows and uploads the executable plus the listed documentation/configuration/licenses. |
 | [.gitignore](../.gitignore) | Excludes generated binaries, test/coverage artifacts, local workspace files, `.env`, and temporary OS files. |
-| [assets/typenext.rc](../assets/typenext.rc) | Windows resource definition mapping icon resource ID `1` to `typenext.ico`; that ID matches `loadAppIcon()`. |
+| [assets/typenext.rc](../assets/typenext.rc) | Windows resource definition mapping icon resource ID `1` to `typenext.ico` (that ID matches `loadAppIcon()`) and embedding `typenext.manifest`. Its comments give the `windres` command that rebuilds the resource object. |
+| [assets/typenext.manifest](../assets/typenext.manifest) | Application manifest selecting Common Controls version 6, which gives native controls the current Windows theme. |
 | [assets/typenext.ico](../assets/typenext.ico) | Application icon asset used by the resource definition. |
-| [cmd/typenext/icon_windows_amd64.syso](../cmd/typenext/icon_windows_amd64.syso) | Compiled Windows amd64 resource object linked into the executable by Go. The current build scripts consume this checked-in object and do not regenerate it. |
+| [cmd/typenext/icon_windows_amd64.syso](../cmd/typenext/icon_windows_amd64.syso) | Compiled Windows amd64 resource object linked into the executable by Go. The current build scripts consume this checked-in object and do not regenerate it. Rebuild it after changing the icon, manifest, or `.rc` file. |
 | [assets/logo.png](../assets/logo.png) | Standalone logo image. No current application/build code references this PNG directly. |
 | [README.md](../README.md) | User-facing overview, setup instructions, controls, application approval, operational limitations, build instructions, and licensing summary. |
 | [docs/SOURCES.md](SOURCES.md) | Engineering reference links for Windows APIs, accessibility, PowerPoint, model protocols, and key protection. |

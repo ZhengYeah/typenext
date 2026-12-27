@@ -13,6 +13,8 @@ const (
 	statusForeground    = 0x62554C // RGB #4C5562
 	statusSurfaceTag    = 0x544E5354
 	windowUserData      = ^uintptr(20) // GWLP_USERDATA (-21)
+	// Two small-font lines need 36 of a 44-pixel status surface.
+	statusPaddingX, statusPaddingY = 8, 4
 )
 
 var (
@@ -59,11 +61,12 @@ func (a *app) sectionLabel(parent uintptr, text string, x, y, w, h int) {
 func (a *app) statusText(parent uintptr, text string, id, x, y, w, h int) uintptr {
 	// Padding strips do not overlap the text HWND.
 	// Overlapping static siblings can repaint over one another during native window redraw/capture.
-	for _, edge := range [][4]int{{x, y, w, 6}, {x, y + h - 6, w, 6}, {x, y + 6, 8, h - 12}, {x + w - 8, y + 6, 8, h - 12}} {
+	const px, py = statusPaddingX, statusPaddingY
+	for _, edge := range [][4]int{{x, y, w, py}, {x, y + h - py, w, py}, {x, y + py, px, h - 2*py}, {x + w - px, y + py, px, h - 2*py}} {
 		panel := a.controlIn(parent, "STATIC", "", 0, edge[0], edge[1], edge[2], edge[3], 0)
 		pSetWindowLongPtr.Call(panel, windowUserData, statusSurfaceTag)
 	}
-	label := a.controlIn(parent, "STATIC", text, id, x+8, y+6, w-16, h-12, 0x80) // SS_NOPREFIX
+	label := a.controlIn(parent, "STATIC", text, id, x+px, y+py, w-2*px, h-2*py, 0x80) // SS_NOPREFIX
 	pSetWindowLongPtr.Call(label, windowUserData, statusSurfaceTag)
 	pSendMessage.Call(label, 0x30, a.smallFont, 1)
 	return label

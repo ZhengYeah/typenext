@@ -4,6 +4,7 @@ package win
 
 import (
 	"strings"
+	"syscall"
 	"testing"
 	"typenext/internal/core"
 )
@@ -43,12 +44,19 @@ func TestPauseControlsShareStateAndCancelPendingSuggestion(t *testing.T) {
 		if a.enabled == action.paused {
 			t.Fatalf("enabled = %v after %s", a.enabled, action.name)
 		}
-		wantButton, wantStatus := "Pause", "resumed"
+		wantButton, wantStatus, wantTip := "Pause", "resumed", "TypeNext — local or API completion"
 		if action.paused {
-			wantButton, wantStatus = "Resume", "paused"
+			wantButton, wantStatus, wantTip = "Resume", "paused", "TypeNext — paused"
 		}
 		if got := windowText(a.controls[idPause]); got != wantButton {
 			t.Errorf("%s: pause button = %q, want %q", action.name, got, wantButton)
+		}
+		if got := a.pauseAction(); got != wantButton {
+			t.Errorf("%s: tray menu action = %q, want %q", action.name, got, wantButton)
+		}
+		tray := a.trayData()
+		if got := syscall.UTF16ToString(tray.Tip[:]); got != wantTip {
+			t.Errorf("%s: tray tooltip = %q, want %q", action.name, got, wantTip)
 		}
 		if got := windowText(a.statusLabel); !strings.Contains(got, wantStatus) {
 			t.Errorf("%s: status = %q, want %q", action.name, got, wantStatus)

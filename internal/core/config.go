@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-const Version = "0.2.0"
+const Version = "v0.2.0"
 
 type Config struct {
 	ModelProfiles      []ModelProfile `json:"model_profiles"`

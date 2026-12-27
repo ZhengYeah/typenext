@@ -19,7 +19,8 @@ func windowBounds(t *testing.T, w uintptr) rect {
 // Moving a window to another monitor must give the layout that it would have
 // had if it had been created there, and moving it back must restore it.
 func TestDPIChangeMatchesFreshLayout(t *testing.T) {
-	const suggestedWidth, suggestedHeight = 1300, 1200
+	// Windows limits a framed window to the desktop size, and CI has only 1024x768.
+	const suggestedWidth, suggestedHeight = 640, 480
 	moved := newLayoutTestApp(t, 1)
 	moved.trackWindow(moved.window, 732).scale = 1
 	moved.buildSettings()

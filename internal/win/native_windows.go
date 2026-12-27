@@ -42,6 +42,9 @@ var (
 	pShowWindow                = user32.NewProc("ShowWindow")
 	pSetForegroundWindow       = user32.NewProc("SetForegroundWindow")
 	pSetFocus                  = user32.NewProc("SetFocus")
+	pGetFocus                  = user32.NewProc("GetFocus")
+	pGetParent                 = user32.NewProc("GetParent")
+	pEnableWindow              = user32.NewProc("EnableWindow")
 	pDestroyWindow             = user32.NewProc("DestroyWindow")
 	pPostQuitMessage           = user32.NewProc("PostQuitMessage")
 	pPostMessage               = user32.NewProc("PostMessageW")
@@ -210,10 +213,9 @@ func nativeCaret(w uintptr) (int32, int32, int32, bool) {
 	if !ok || g.Caret == 0 {
 		return 0, 0, 0, false
 	}
-	pos := point{g.CaretRect.Left, g.CaretRect.Bottom}
-	okv, _, _ := pClientToScreen.Call(g.Caret, uintptr(unsafe.Pointer(&pos)))
-	h := g.CaretRect.Bottom - g.CaretRect.Top
-	return pos.X, pos.Y, h, okv != 0 && h > 0
+	top, bottom, ok := physicalCaret(g.Caret, g.CaretRect)
+	h := bottom.Y - top.Y
+	return bottom.X, bottom.Y, h, ok && h > 0
 }
 func sendUnicode(text string) error {
 	units := utf16.Encode([]rune(text))

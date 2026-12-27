@@ -21,7 +21,7 @@ https://github.com/user-attachments/assets/a534bd1d-bcf1-404d-9f40-c05f516756ee
 
 1. Run `TypeNext.exe` on Windows x64. TypeNext itself needs no Python, Node, Go, or .NET runtime installation.
 2. Click **New model** in **1 Connect a model**. Enter a **Saved name**, select the **Protocol**, and enter your provider's **API URL**, **Model ID**, and **API key**. Then enable **Allow remote HTTPS API requests**.
-3. Click **Test API (sample)** and approve the exact endpoint. The test sends a fixed sample, not application text. API usage can still be charged.
+3. Click **Save and test** and approve the exact endpoint. The test sends a fixed sample, not application text. API usage can still be charged.
 4. Close API settings, open the test pad, and request a continuation with **Ctrl+Space**. Accept the completed preview with **Ctrl+Shift+F10**.
 
 > [!TIP]
@@ -40,7 +40,7 @@ Click **New model** in **1 Connect a model**. Enter a **Saved name** you like, s
 
 For an OpenAI-compatible local server, select `openai-compatible`, enter its base URL (for example `http://127.0.0.1:1234/v1`), and use its exact loaded model ID. API settings also accepts a full `/chat/completions` endpoint. Local servers needing authentication can use the same saved-key or environment-key settings.
 
-Choose a **Saved model** on the main page to switch connections immediately. TypeNext remembers your selection for the next launch and includes your existing connection in the list. Click **API settings…** to edit the selected model, or **New model** to open a form with an empty name, API URL, model ID, and API key. Click **Save model** to save the connection. Saving under a different name keeps the previous configuration. Each saved model remembers its remote permissions and uses the default request options. Typing behavior, shortcuts, and approved applications are shared across models, and **Save settings** applies changes to the main page's controls.
+Choose a **Saved model** on the main page to switch connections immediately. TypeNext remembers your selection for the next launch and includes your existing connection in the list. Click **API settings…** to edit the selected model, or **New model** to open a form with an empty name, API URL, model ID, and API key. Click **Save model** to save the connection. Saving under a different name keeps the previous configuration. Each saved model remembers its remote permissions and uses the default request options. Typing behavior, shortcuts, and approved applications are shared across models, and **Save settings** applies changes to the main page's controls. The button is available only while there are unsaved changes. **Test model**, **Inspect in 3s**, and the other dialogs never save or use them, and closing the window or quitting asks whether to save them.
 
 The read-only **Key storage file** row in API settings shows the full path to `config.json`, which stores encrypted keys along with your settings. Copy the path to open the file manually. To remove a saved key, exit TypeNext, delete its endpoint entry from `encrypted_api_keys`, save the file, and restart TypeNext. Deleting the whole file resets all saved settings and models as well as keys. Environment-variable keys remain supported through `api_key_environment_variable` in the configuration.
 
@@ -73,7 +73,9 @@ winword.exe
 powerpnt.exe
 ```
 
-This grants permission to attempt a read; it is **not a tested compatibility list**. Browser approval (`chrome.exe` or `msedge.exe`) applies to accessible textboxes across that browser, not one website.
+Click **Add running app…** to pick from applications with an open window, or type an executable name on its own line, then click **Save settings**. The picker leaves out blocked applications and the Microsoft Store apps that share one host process, `ApplicationFrameHost.exe`, because approving that name would approve all of them.
+
+Approval grants permission to attempt a read; it is **not a tested compatibility list**. Browser approval (`chrome.exe` or `msedge.exe`) applies to accessible textboxes across that browser, not one website.
 Text fields are recognized by their accessibility text and caret support, including editable search comboboxes and custom editors. TypeNext also supports TextChild providers when the focused field exposes a writable value and a verifiable field boundary inside its text container. Reads stay within that boundary. An unsupported text editability attribute can fall back to the same field's ValuePattern metadata; read-only, mixed, or failed attributes remain blocked. Fields with selected text, protected fields, and controls exposing only a value without a reliable caret are not supported.
 
 Password-manager applications, credential dialogs, and terminal hosts on the built-in blocklist remain blocked even if added. This list is not exhaustive, and ordinary textboxes can contain sensitive material. TypeNext's own API-settings fields are not used as completion context.

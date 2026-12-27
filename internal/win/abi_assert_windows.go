@@ -20,6 +20,10 @@ var (
 	_ [24 - unsafe.Sizeof(variant{})]byte
 	_ [unsafe.Sizeof(paintStruct{}) - 72]byte
 	_ [72 - unsafe.Sizeof(paintStruct{})]byte
+	_ [unsafe.Sizeof(customDraw{}) - 80]byte
+	_ [80 - unsafe.Sizeof(customDraw{})]byte
+	_ [unsafe.Offsetof(customDraw{}.Stage) - 24]byte
+	_ [24 - unsafe.Offsetof(customDraw{}.Stage)]byte
 	_ [unsafe.Offsetof(input{}.Extra) - 24]byte
 	_ [24 - unsafe.Offsetof(input{}.Extra)]byte
 )

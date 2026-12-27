@@ -19,6 +19,9 @@ func TestWindowsX64ABI(t *testing.T) {
 		{"NOTIFYICONDATAW", unsafe.Sizeof(notifyIconData{}), 976},
 		{"VARIANT", unsafe.Sizeof(variant{}), 24},
 		{"PAINTSTRUCT", unsafe.Sizeof(paintStruct{}), 72},
+		{"NMCUSTOMDRAW", unsafe.Sizeof(customDraw{}), 80},
+		{"NMCUSTOMDRAW.dwDrawStage", unsafe.Offsetof(customDraw{}.Stage), 24},
+		{"NMCUSTOMDRAW.hdc", unsafe.Offsetof(customDraw{}.DC), 32},
 		{"INPUT.ki", unsafe.Offsetof(input{}.VK), 8},
 		{"INPUT.ki.dwExtraInfo", unsafe.Offsetof(input{}.Extra), 24},
 	}

@@ -13,11 +13,7 @@ func (a *app) refreshModelProfiles() {
 	hasModels := len(a.cfg.ModelProfiles) > 0
 	for _, id := range []int{ctrlSavedModel, idTest} {
 		if control := a.controls[id]; control != 0 {
-			enabled := uintptr(0)
-			if hasModels {
-				enabled = 1
-			}
-			user32.NewProc("EnableWindow").Call(control, enabled)
+			enableControl(control, hasModels)
 		}
 	}
 	combo := a.controls[ctrlSavedModel]
@@ -49,33 +45,33 @@ func (a *app) selectModelProfile() {
 	c := a.cfg.Clone()
 	if err := c.UseModelProfile(name); err != nil {
 		a.refreshModelProfiles()
-		a.setStatus(err.Error())
+		a.setError(err.Error())
 		return
 	}
 	if err := c.Validate(); err != nil {
 		a.refreshModelProfiles()
-		a.setStatus(err.Error())
+		a.setError(err.Error())
 		return
 	}
 	if c.CheckConsent() != nil && !a.approveRemote(&c, a.window) {
 		a.refreshModelProfiles()
-		a.setStatus("Model selection was not changed because the endpoint was not approved.")
+		a.setWarning("Model selection was not changed because the endpoint was not approved.")
 		return
 	}
 	if err := c.SaveModelProfile(c.ActiveModelProfile); err != nil {
 		a.refreshModelProfiles()
-		a.setStatus(err.Error())
+		a.setError(err.Error())
 		return
 	}
 	if err := core.SaveConfig(a.configPath, c); err != nil {
 		a.refreshModelProfiles()
-		a.setStatus("Could not select saved model: " + err.Error())
+		a.setError("Could not select saved model: " + err.Error())
 		return
 	}
 	a.invalidate(false)
 	a.cfg = c
 	a.refreshModelProfiles()
-	a.setStatus("Selected " + name + ". " + a.connectionSummary())
+	a.setStatusLevel(a.connectionLevel(), "Selected "+name+". "+a.connectionSummary())
 }
 
 func (a *app) removeModelProfile() {
@@ -114,8 +110,8 @@ func (a *app) removeSavedModel(name string) {
 	}
 	if err != nil {
 		message := "Could not remove saved model: " + err.Error()
-		a.apiMessage(message)
-		a.setStatus(message)
+		a.apiMessage(levelError, message)
+		a.setError(message)
 		return
 	}
 	if !strings.EqualFold(c.ActiveModelProfile, a.cfg.ActiveModelProfile) {
@@ -124,5 +120,5 @@ func (a *app) removeSavedModel(name string) {
 	a.cfg = c
 	a.closeAPI()
 	a.refreshModelProfiles()
-	a.setStatus("Removed " + name + ". " + a.connectionSummary())
+	a.setStatusLevel(a.connectionLevel(), "Removed "+name+". "+a.connectionSummary())
 }

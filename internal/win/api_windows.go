@@ -45,11 +45,8 @@ func (a *app) openAPI(newModel bool) {
 		pSetForegroundWindow.Call(a.apiWindow)
 		return
 	}
-	c, err := a.readSettings()
-	if err != nil {
-		a.setStatus(err.Error())
-		return
-	}
+	// Saving a model must not also save unsaved main-window edits.
+	c := a.cfg.Clone()
 	a.apiDraft = c.Clone()
 	a.inspectAt = time.Time{}
 	a.invalidate(false)
@@ -61,9 +58,10 @@ func (a *app) openAPI(newModel bool) {
 		fieldWidth   = contentRight - fieldX
 		removeModelX = contentRight - 128
 	)
+	var err error
 	a.apiWindow, err = a.createSettingsWindow("TypeNext — API settings", 120, 70, 664, a.window)
 	if a.apiWindow == 0 {
-		a.setStatus(fmt.Sprintf("Cannot open API settings: %v", err))
+		a.setError(fmt.Sprintf("Cannot open API settings: %v", err))
 		return
 	}
 	control := func(class, text string, id, x, y, w, h int, style uintptr) uintptr {
@@ -81,7 +79,7 @@ func (a *app) openAPI(newModel bool) {
 		selectCombo(h, index)
 	}
 	h := control("STATIC", "API connection", 0, 24, 24, contentWidth, 36, 0)
-	pSendMessage.Call(h, 0x30, a.heading, 1)
+	a.setFont(h, headingFont)
 	label("Connect a local model or HTTPS API. Choose saved models on the main page.", 24, 64, contentWidth, 24)
 	a.separatorIn(a.apiWindow, 24, 96, contentWidth)
 
@@ -118,10 +116,10 @@ func (a *app) openAPI(newModel bool) {
 
 	a.separatorIn(a.apiWindow, 24, 536, contentWidth)
 	control("BUTTON", "Save model", idAPIApply, 24, 552, 176, 32, 0x10000)
-	control("BUTTON", "Test API (sample)", idAPITest, 212, 552, 184, 32, 0x10000)
+	control("BUTTON", "Save and test", idAPITest, 212, 552, 184, 32, 0x10000)
 	control("BUTTON", "Close", idAPIClose, contentRight-120, 552, 120, 32, 0x10000)
 	a.statusText(a.apiWindow, "A new saved name adds a model; an existing name updates it. Native Anthropic and Responses-only APIs are not supported.", ctrlAPIMessage, 24, 596, contentWidth, 48)
-	user32.NewProc("EnableWindow").Call(a.window, 0)
+	enableControl(a.window, false)
 	if newModel || !c.HasModelConnection() {
 		a.newAPIModel()
 	} else {
@@ -136,16 +134,17 @@ func (a *app) closeAPI() {
 		return
 	}
 	setControlText(a.controls[ctrlAPIKey], "")
-	user32.NewProc("EnableWindow").Call(a.window, 1)
+	enableControl(a.window, true)
 	w := a.apiWindow
 	a.apiWindow = 0
+	a.forgetWindow(w)
 	pDestroyWindow.Call(w)
 	a.apiDraft = core.Config{}
 	pSetForegroundWindow.Call(a.window)
 }
-func (a *app) apiMessage(s string) {
+func (a *app) apiMessage(level severity, s string) {
 	if a.apiWindow != 0 {
-		setControlText(a.controls[ctrlAPIMessage], s)
+		a.showStatus(a.controls[ctrlAPIMessage], level, s)
 	}
 }
 func (a *app) apiConnectionFields() core.Config {
@@ -179,11 +178,11 @@ func (a *app) newAPIModel() {
 		return
 	}
 	c := core.DefaultConfig()
-	// Only connection fields are reset. Pending main-window preferences and
+	// Only connection fields are reset. Saved main-window preferences and
 	// encrypted endpoint keys remain in the draft until the model is saved.
 	a.apiDraft.RemoteConsent = ""
 	a.apiDraft.APIKeyEnv = c.APIKeyEnv
-	user32.NewProc("EnableWindow").Call(a.controls[idModelRemove], 0)
+	enableControl(a.controls[idModelRemove], false)
 	setControlText(a.controls[ctrlAPIProfileName], "")
 	selectCombo(a.controls[ctrlAPIProvider], 0)
 	setControlText(a.controls[ctrlAPIEndpoint], "")
@@ -192,7 +191,7 @@ func (a *app) newAPIModel() {
 	setCheck(a.controls[ctrlAPIRemote], false)
 	setCheck(a.controls[ctrlAPIAutoRemote], false)
 	a.updateAPIKeyStatus()
-	a.apiMessage("Enter a saved name, choose the protocol, and fill in the API URL, model ID and key. Save model adds it to the main page's list and selects it.")
+	a.apiMessage(levelInfo, "Enter a saved name, choose the protocol, and fill in the API URL, model ID and key. Save model adds it to the main page's list and selects it.")
 	pSetFocus.Call(a.controls[ctrlAPIProfileName])
 }
 
@@ -203,8 +202,8 @@ func (a *app) approveRemote(c *core.Config, owner uintptr) bool {
 	}
 	u, err := c.RequestURL()
 	if err != nil {
-		a.setStatus(err.Error())
-		a.apiMessage(err.Error())
+		a.setError(err.Error())
+		a.apiMessage(levelError, err.Error())
 		return false
 	}
 	newAuto := c.AllowRemoteAuto && (!a.cfg.AllowRemoteAuto || (c.Auto && !a.cfg.Auto))
@@ -215,10 +214,10 @@ func (a *app) approveRemote(c *core.Config, owner uintptr) bool {
 	if c.AllowRemoteAuto {
 		mode = "Automatic remote requests are permitted when Automatic suggestions is enabled. Pausing while typing can send unfinished text and incur charges."
 	}
-	text := fmt.Sprintf("Approve this remote model endpoint?\n\n%s\n\nTypeNext will send up to %d characters before and %d after the caret, plus a completion instruction. Your API key is sent to this endpoint if configured.\n\n%s\n\nThe provider may process or retain this content under its own policy. Do not use confidential documents unless you are authorized. Test API sends only a fixed sample, but may also incur charges.\n\nApprove this endpoint?", u.String(), c.PrefixChars, c.SuffixChars, mode)
+	text := fmt.Sprintf("Approve this remote model endpoint?\n\n%s\n\nTypeNext will send up to %d characters before and %d after the caret, plus a completion instruction. Your API key is sent to this endpoint if configured.\n\n%s\n\nThe provider may process or retain this content under its own policy. Do not use confidential documents unless you are authorized. Testing sends only a fixed sample, but may also incur charges.\n\nApprove this endpoint?", u.String(), c.PrefixChars, c.SuffixChars, mode)
 	reply, _, _ := pMessageBox.Call(owner, uintptr(unsafe.Pointer(u16(text))), uintptr(unsafe.Pointer(u16("TypeNext — approve remote API"))), 0x124) // Yes/No, default No.
 	if reply != 6 {
-		a.apiMessage("Remote endpoint not approved. Nothing was saved or sent.")
+		a.apiMessage(levelWarning, "Remote endpoint not approved. Nothing was saved or sent.")
 		return false
 	}
 	c.RemoteConsent = u.String()
@@ -228,7 +227,7 @@ func (a *app) approveRemote(c *core.Config, owner uintptr) bool {
 func (a *app) saveAPI() bool {
 	name := strings.TrimSpace(windowText(a.controls[ctrlAPIProfileName]))
 	if name == "" {
-		a.apiMessage("Enter a saved name for this model, such as Local Qwen or DeepSeek.")
+		a.apiMessage(levelError, "Enter a saved name for this model, such as Local Qwen or DeepSeek.")
 		pSetFocus.Call(a.controls[ctrlAPIProfileName])
 		return false
 	}
@@ -238,7 +237,7 @@ func (a *app) saveAPI() bool {
 	c.SendTemperature = d.SendTemperature
 	c.MaxTokens, c.TimeoutSeconds = d.MaxTokens, d.TimeoutSeconds
 	if err := c.Validate(); err != nil {
-		a.apiMessage(err.Error())
+		a.apiMessage(levelError, err.Error())
 		return false
 	}
 	u, _ := c.RequestURL()
@@ -246,38 +245,46 @@ func (a *app) saveAPI() bool {
 	if key != "" {
 		cipher, err := protectAPIKey(key, u.String())
 		if err != nil {
-			a.apiMessage(err.Error())
+			a.apiMessage(levelError, err.Error())
 			return false
 		}
 		c.EncryptedAPIKeys[u.String()] = cipher
 	}
 	if err := c.Validate(); err != nil {
-		a.apiMessage(err.Error())
+		a.apiMessage(levelError, err.Error())
 		return false
 	}
 	if !a.approveRemote(&c, a.apiWindow) {
 		return false
 	}
 	if err := c.SaveModelProfile(name); err != nil {
-		a.apiMessage(err.Error())
+		a.apiMessage(levelError, err.Error())
 		return false
 	}
 	if err := core.SaveConfig(a.configPath, c); err != nil {
-		a.apiMessage("Could not save model: " + err.Error())
+		a.apiMessage(levelError, "Could not save model: "+err.Error())
 		return false
 	}
 	a.invalidate(false)
 	a.cfg = c
 	a.apiDraft = c.Clone()
-	user32.NewProc("EnableWindow").Call(a.controls[idModelRemove], 1)
+	enableControl(a.controls[idModelRemove], true)
 	setControlText(a.controls[ctrlAPIProfileName], c.ActiveModelProfile)
 	setControlText(a.controls[ctrlAPIKey], "")
 	a.applyHotkeys()
 	a.updateAPIKeyStatus()
 	a.refreshModelProfiles()
-	a.setStatus("Model saved. " + a.connectionSummary())
-	a.apiMessage("Saved and selected on the main page. Test API uses only a fixed sample; use your Suggest shortcut in an approved app for real completion.")
+	a.setStatusLevel(a.connectionLevel(), "Model saved. "+a.connectionSummary())
+	a.apiMessage(levelInfo, "Saved and selected on the main page. Save and test uses only a fixed sample; use your Suggest shortcut in an approved app for real completion.")
 	return true
+}
+
+// connectionLevel warns while suggestions cannot run as configured.
+func (a *app) connectionLevel() severity {
+	if automaticBlockReason(a.cfg) != "" || a.cfg.CheckConsent() != nil {
+		return levelWarning
+	}
+	return levelInfo
 }
 
 func (a *app) connectionSummary() string {
@@ -302,8 +309,9 @@ func (a *app) refreshConnectionUI() {
 	if a.connectionLabel == 0 {
 		return
 	}
-	text := "Local endpoint. API settings adds keys and HTTPS providers."
+	level, text := a.connectionLevel(), "Local endpoint. API settings adds keys and HTTPS providers."
 	if a.cfg.IsRemote() {
+		level = levelWarning
 		text = "REMOTE API active: textbox context leaves this PC. Use API settings to change access."
 	}
 	if err := a.cfg.CheckConsent(); err != nil {
@@ -315,5 +323,5 @@ func (a *app) refreshConnectionUI() {
 	if !a.cfg.HasModelConnection() {
 		text = a.connectionSummary()
 	}
-	setControlText(a.connectionLabel, text)
+	a.showStatus(a.connectionLabel, level, text)
 }

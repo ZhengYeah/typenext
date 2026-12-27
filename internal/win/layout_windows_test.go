@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"runtime"
 	"strings"
-	"syscall"
 	"testing"
 	"typenext/internal/core"
 	"unsafe"
@@ -24,14 +23,8 @@ func newLayoutTestApp(t *testing.T, scale float64) *app {
 		t.Fatalf("create hidden settings parent: %v", err)
 	}
 	t.Cleanup(func() { pDestroyWindow.Call(parent) })
-	a := &app{window: parent, instance: inst, cfg: core.DefaultConfig(), controls: map[int]uintptr{}, scale: scale, enabled: true}
-	a.font, a.boldFont = a.makeFont(16, 400), a.makeFont(16, 700)
-	a.heading, a.smallFont = a.makeFont(25, 600), a.makeFont(13, 400)
-	t.Cleanup(func() {
-		for _, font := range []uintptr{a.font, a.boldFont, a.heading, a.smallFont} {
-			pDeleteObject.Call(font)
-		}
-	})
+	a := &app{window: parent, instance: inst, cfg: core.DefaultConfig(), controls: map[int]uintptr{}, theme: lightPalette, scale: scale, enabled: true}
+	t.Cleanup(a.releaseDrawing)
 	return a
 }
 
@@ -44,14 +37,10 @@ func TestMainSettingsTextIsNotClipped(t *testing.T) {
 			setControlText(a.connectionLabel, "First line\r\nSecond line")
 			setControlText(a.statusLabel, "First line\r\nSecond line")
 			setControlText(a.shortcutLabel, "Suggest: Ctrl+Space")
-			getWindow := user32.NewProc("GetWindow")
-			className := user32.NewProc("GetClassNameW")
 			checkedLabels := 0
-			for w, _, _ := getWindow.Call(a.window, 5); w != 0; w, _, _ = getWindow.Call(w, 2) { // GW_CHILD, GW_HWNDNEXT
-				var class [16]uint16
-				className.Call(w, uintptr(unsafe.Pointer(&class[0])), uintptr(len(class)))
+			for _, w := range childWindows(a.window) {
 				text := windowText(w)
-				if syscall.UTF16ToString(class[:]) != "Static" || text == "" {
+				if className(w) != "Static" || text == "" {
 					continue
 				}
 				checkedLabels++

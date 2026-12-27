@@ -51,7 +51,7 @@ func currentModifiers() uint32 {
 func (a *app) applyHotkeys() {
 	bindings, err := a.cfg.HotkeyBindings()
 	if err != nil {
-		a.setStatus(err.Error())
+		a.setError(err.Error())
 		return
 	}
 	a.hotkeyStates = a.hotkeys.Apply(bindings)
@@ -123,7 +123,7 @@ func (a *app) refreshHotkeyUI() {
 		return
 	}
 	for i, st := range a.hotkeyStates {
-		text := "Disabled"
+		level, text := levelInfo, "Disabled"
 		if st.Active.Enabled() {
 			text = "Active: " + st.Active.String()
 		}
@@ -134,12 +134,12 @@ func (a *app) refreshHotkeyUI() {
 			}
 		}
 		if st.Err != nil {
-			text = "Unavailable: " + st.Err.Error()
+			level, text = levelError, "Unavailable: "+st.Err.Error()
 			if st.Active.Enabled() {
 				text += "; keeping " + st.Active.String()
 			}
 		}
-		pSetWindowText.Call(a.controls[ctrlHotkeyStatus1+i], uintptr(unsafe.Pointer(u16(text))))
+		a.showStatus(a.controls[ctrlHotkeyStatus1+i], level, text)
 	}
 }
 
@@ -153,7 +153,7 @@ func (a *app) openShortcuts() {
 	var err error
 	a.hotkeyWindow, err = a.createSettingsWindow("TypeNext — Shortcuts", 130, 90, 580, a.window)
 	if a.hotkeyWindow == 0 {
-		a.setStatus(fmt.Sprintf("Could not open shortcuts: %v", err))
+		a.setError(fmt.Sprintf("Could not open shortcuts: %v", err))
 		return
 	}
 	control := func(class, text string, id, x, y, w, h int, style uintptr) uintptr {
@@ -166,7 +166,7 @@ func (a *app) openShortcuts() {
 		fieldWidth   = contentRight - fieldX
 	)
 	heading := control("STATIC", "Keyboard shortcuts", 0, 24, 20, contentWidth, 36, 0)
-	pSendMessage.Call(heading, 0x30, a.heading, 1)
+	a.setFont(heading, headingFont)
 	control("STATIC", "Type a shortcut such as Ctrl+Space, or None to disable it.\r\nTab accepts suggestions by default; the extra accept key is optional.", 0, 24, 62, contentWidth, 48, 0)
 	a.separatorIn(a.hotkeyWindow, 24, 116, contentWidth)
 	for i, field := range []struct{ label, value string }{
@@ -190,6 +190,7 @@ func (a *app) openShortcuts() {
 }
 func (a *app) closeShortcuts() {
 	if a.hotkeyWindow != 0 {
+		a.forgetWindow(a.hotkeyWindow)
 		pDestroyWindow.Call(a.hotkeyWindow)
 		a.hotkeyWindow = 0
 	}
@@ -199,22 +200,22 @@ func (a *app) resetShortcutFields() {
 	for i, value := range []string{c.SuggestHotkey, c.AcceptHotkey, c.PauseHotkey} {
 		pSetWindowText.Call(a.controls[ctrlHotkeySuggest+i], uintptr(unsafe.Pointer(u16(value))))
 	}
-	pSetWindowText.Call(a.controls[ctrlHotkeyMessage], uintptr(unsafe.Pointer(u16("Default values filled in. Click Apply to activate them."))))
+	a.showStatus(a.controls[ctrlHotkeyMessage], levelInfo, "Default values filled in. Click Apply to activate them.")
 }
 func (a *app) saveShortcuts() {
-	message := func(s string) { pSetWindowText.Call(a.controls[ctrlHotkeyMessage], uintptr(unsafe.Pointer(u16(s)))) }
+	message := func(level severity, s string) { a.showStatus(a.controls[ctrlHotkeyMessage], level, s) }
 	c := a.cfg
 	c.SuggestHotkey = windowText(a.controls[ctrlHotkeySuggest])
 	c.AcceptHotkey = windowText(a.controls[ctrlHotkeyAccept])
 	c.PauseHotkey = windowText(a.controls[ctrlHotkeyPause])
 	bindings, err := c.HotkeyBindings()
 	if err != nil {
-		message(err.Error())
+		message(levelError, err.Error())
 		return
 	}
 	c.SuggestHotkey, c.AcceptHotkey, c.PauseHotkey = bindings[0].Key.String(), bindings[1].Key.String(), bindings[2].Key.String()
 	if err = core.SaveConfig(a.configPath, c); err != nil {
-		message("Could not save: " + err.Error())
+		message(levelError, "Could not save: "+err.Error())
 		return
 	}
 	a.invalidate(false)
@@ -223,10 +224,11 @@ func (a *app) saveShortcuts() {
 	for i, value := range []string{c.SuggestHotkey, c.AcceptHotkey, c.PauseHotkey} {
 		pSetWindowText.Call(a.controls[ctrlHotkeySuggest+i], uintptr(unsafe.Pointer(u16(value))))
 	}
-	text := "Saved. Active shortcuts are shown above; no restart is required."
+	level, text := levelInfo, "Saved. Active shortcuts are shown above; no restart is required."
 	if warning := a.hotkeyWarning(); warning != "" {
+		level = levelWarning
 		text = "Saved, but a shortcut is unavailable. Change the marked entry and click Apply again."
 	}
-	message(text)
-	a.setStatus(text)
+	message(level, text)
+	a.setStatusLevel(level, text)
 }

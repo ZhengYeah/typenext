@@ -18,7 +18,6 @@ import (
 )
 
 const (
-	windowBackground  = 0xFAF8F6
 	wmApp             = 0x8000
 	wmDispatch        = wmApp + 1
 	wmTray            = wmApp + 2
@@ -33,6 +32,7 @@ const (
 	idHotkeyDefaults  = 109
 	idHotkeyClose     = 110
 	idModelRemove     = 117
+	idAddApp          = 118
 	ctrlHotkeySuggest = 211
 	ctrlHotkeyAccept  = 212
 	ctrlHotkeyPause   = 213
@@ -47,15 +47,6 @@ const (
 	ctrlAllowed       = 210
 )
 
-// GDI COLORREF values use 0xBBGGRR byte order.
-const (
-	overlayBackground = 0x3B291E // RGB #1E293B
-	overlayBorder     = 0x8B7464 // RGB #64748B
-	overlayAccent     = 0xFAA560 // RGB #60A5FA
-	overlayForeground = 0xFCFAF8 // RGB #F8FAFC
-	overlayMuted      = 0xE1D5CB // RGB #CBD5E1
-)
-
 type app struct {
 	apiWindow         uintptr
 	apiDraft          core.Config
@@ -63,37 +54,40 @@ type app struct {
 	lastRemoteRequest time.Time
 	testRunning       bool
 
-	window, overlay, pad, padEdit                        uintptr
-	instance, font, heading, smallFont, boldFont, brush  uintptr
-	overlayBrush, overlayBorderBrush, overlayAccentBrush uintptr
-	statusBrush                                          uintptr
-	icon, smallIcon                                      uintptr
-	cfg                                                  core.Config
-	configPath                                           string
-	controls                                             map[int]uintptr
-	statusLabel                                          uintptr
-	shortcutLabel, hotkeyWindow                          uintptr
-	hotkeys                                              *core.HotkeySet
-	hotkeyStates                                         []core.HotkeyStatus
-	jobs                                                 chan func()
-	worker                                               *uia.Worker
-	client                                               *core.Client
-	revision                                             atomic.Uint64
-	cancel                                               context.CancelFunc
-	snapshot                                             *core.TextContext
-	suggestion                                           string
-	candidateReady                                       bool
-	tabAcceptHeld                                        bool
-	running                                              bool
-	enabled                                              bool
-	lastActivity                                         time.Time
-	autoArmed                                            bool
-	lastForeground                                       uintptr
-	overlayModel, overlayText, overlayFooter             string
-	overlayWidth                                         int
-	inspectAt                                            time.Time
-	trayMessage                                          uint32
-	scale                                                float64
+	window, overlay, pad, padEdit            uintptr
+	instance, icon, smallIcon                uintptr
+	theme                                    palette
+	brushes                                  map[uintptr]uintptr
+	fonts                                    map[fontKey]uintptr
+	layouts                                  map[uintptr]*windowLayout
+	placements                               map[uintptr]placement
+	cfg                                      core.Config
+	configPath                               string
+	controls                                 map[int]uintptr
+	askingPending                            bool
+	statusLabel                              uintptr
+	shortcutLabel, hotkeyWindow              uintptr
+	hotkeys                                  *core.HotkeySet
+	hotkeyStates                             []core.HotkeyStatus
+	jobs                                     chan func()
+	worker                                   *uia.Worker
+	client                                   *core.Client
+	revision                                 atomic.Uint64
+	cancel                                   context.CancelFunc
+	snapshot                                 *core.TextContext
+	suggestion                               string
+	candidateReady                           bool
+	tabAcceptHeld                            bool
+	running                                  bool
+	enabled                                  bool
+	lastActivity                             time.Time
+	autoArmed                                bool
+	lastForeground                           uintptr
+	overlayModel, overlayText, overlayFooter string
+	overlayWidth                             int
+	inspectAt                                time.Time
+	trayMessage                              uint32
+	scale                                    float64 // System scale; see scaleOf for each window.
 }
 
 var currentApp *app
@@ -103,7 +97,7 @@ func Run() error {
 	defer runtime.UnlockOSThread()
 	// All HWNDs and input hooks live on this OS thread.
 	// Accessibility uses a dedicated MTA thread, and inference runs outside both of those threads.
-	user32.NewProc("SetProcessDPIAware").Call()
+	// The embedded manifest sets DPI awareness before any window exists.
 	path, e := core.ConfigPath()
 	if e != nil {
 		return e
@@ -125,24 +119,8 @@ func Run() error {
 			a.scale = float64(d) / 96
 		}
 	}
-	a.font = a.makeFont(16, 400)
-	a.boldFont = a.makeFont(16, 700)
-	a.heading = a.makeFont(25, 600)
-	a.smallFont = a.makeFont(13, 400)
-	a.brush, _, _ = pCreateSolidBrush.Call(windowBackground)
-	a.overlayBrush, _, _ = pCreateSolidBrush.Call(overlayBackground)
-	a.overlayBorderBrush, _, _ = pCreateSolidBrush.Call(overlayBorder)
-	a.overlayAccentBrush, _, _ = pCreateSolidBrush.Call(overlayAccent)
-	a.statusBrush, _, _ = pCreateSolidBrush.Call(statusBackground)
-	defer pDeleteObject.Call(a.font)
-	defer pDeleteObject.Call(a.boldFont)
-	defer pDeleteObject.Call(a.heading)
-	defer pDeleteObject.Call(a.smallFont)
-	defer pDeleteObject.Call(a.brush)
-	defer pDeleteObject.Call(a.overlayBrush)
-	defer pDeleteObject.Call(a.overlayBorderBrush)
-	defer pDeleteObject.Call(a.overlayAccentBrush)
-	defer pDeleteObject.Call(a.statusBrush)
+	a.theme = systemPalette()
+	defer a.releaseDrawing()
 	cursor, _, _ := pLoadCursor.Call(0, 32512)
 	a.icon, e = loadAppIcon(inst, false)
 	if e != nil {
@@ -156,7 +134,7 @@ func Run() error {
 	defer pDestroyIcon.Call(a.smallIcon)
 	proc := syscall.NewCallback(windowProc)
 	className := u16("TypeNextWindow")
-	wc := windowClass{Size: uint32(unsafe.Sizeof(windowClass{})), Style: 3, Proc: proc, Instance: inst, Icon: a.icon, Cursor: cursor, Background: a.brush, ClassName: className, SmallIcon: a.smallIcon}
+	wc := windowClass{Size: uint32(unsafe.Sizeof(windowClass{})), Style: 3, Proc: proc, Instance: inst, Icon: a.icon, Cursor: cursor, ClassName: className, SmallIcon: a.smallIcon}
 	if v, _, err := pRegisterClassEx.Call(uintptr(unsafe.Pointer(&wc))); v == 0 {
 		return fmt.Errorf("register window: %v", err)
 	}
@@ -172,6 +150,7 @@ func Run() error {
 	if a.overlay == 0 {
 		return fmt.Errorf("create suggestion window: %v", e)
 	}
+	a.trackWindow(a.overlay, 0)
 	a.trayMessageValue()
 	a.addTray()
 	defer a.removeTray()
@@ -190,12 +169,12 @@ func Run() error {
 	defer pUnhookWindowsHookEx.Call(mouse)
 	pSetTimer.Call(a.window, 1, 150, 0)
 	defer pKillTimer.Call(a.window, 1)
-	a.setStatus("Ready. Test model uses a fixed sample. " + a.connectionSummary())
+	a.setStatusLevel(a.connectionLevel(), "Ready. Test model uses a fixed sample. "+a.connectionSummary())
 	if warning := a.hotkeyWarning(); warning != "" {
-		a.setStatus("TypeNext started. " + warning)
+		a.setWarning("TypeNext started. " + warning)
 	}
 	if configErr != nil {
-		a.setStatus("Your configuration could not be loaded; safe defaults are active. " + configErr.Error())
+		a.setError("Your configuration could not be loaded; safe defaults are active. " + configErr.Error())
 	}
 	pShowWindow.Call(a.window, 5)
 	var m msg
@@ -238,11 +217,6 @@ func Run() error {
 	return nil
 }
 
-func (a *app) s(v int) int { return int(float64(v) * a.scale) }
-func (a *app) makeFont(size, weight int) uintptr {
-	f, _, _ := pCreateFont.Call(uintptr(int64(-a.s(size))), 0, 0, 0, uintptr(weight), 0, 0, 0, 1, 0, 0, 5, 0, uintptr(unsafe.Pointer(u16("Segoe UI"))))
-	return f
-}
 func (a *app) isSettingsChild(w uintptr) bool {
 	ok, _, _ := pIsChild.Call(a.window, w)
 	return ok != 0
@@ -257,8 +231,13 @@ func (a *app) controlIn(parent uintptr, class, text string, id, x, y, w, h int, 
 	if class == "EDIT" {
 		ex = 0x200
 	}
-	child, _, _ := pCreateWindowEx.Call(ex, uintptr(unsafe.Pointer(u16(class))), uintptr(unsafe.Pointer(u16(text))), 0x50000000|style, uintptr(a.s(x)), uintptr(a.s(y)), uintptr(a.s(w)), uintptr(a.s(h)), parent, uintptr(id), a.instance, 0)
-	pSendMessage.Call(child, 0x30, a.font, 1)
+	scale := a.scaleOf(parent)
+	child, _, _ := pCreateWindowEx.Call(ex, uintptr(unsafe.Pointer(u16(class))), uintptr(unsafe.Pointer(u16(text))), 0x50000000|style, uintptr(scaled(x, scale)), uintptr(scaled(y, scale)), uintptr(scaled(w, scale)), uintptr(max(1, scaled(h, scale))), parent, uintptr(id), a.instance, 0)
+	a.place(child, placement{x: x, y: y, w: w, h: h})
+	a.setFont(child, bodyFont)
+	if a.theme.dark {
+		a.themeControl(child)
+	}
 	if id != 0 {
 		a.controls[id] = child
 	}
@@ -282,7 +261,7 @@ func (a *app) separator(x, y, w int) {
 
 func (a *app) buildSettings() {
 	h := a.label("TypeNext", 24, 20, 280, 36)
-	pSendMessage.Call(h, 0x30, a.heading, 1)
+	a.setFont(h, headingFont)
 	a.button("Shortcuts…", idHotkeys, 376, 24, 128)
 	a.button("Pause", idPause, 520, 24, 96)
 	a.button("Quit", idQuit, 632, 24, 96)
@@ -305,12 +284,11 @@ func (a *app) buildSettings() {
 	a.control("EDIT", strconv.Itoa(a.cfg.PrefixChars), ctrlPrefix, 372, 364, 116, 28, 0x12000)
 	a.label("After caret", 504, 368, 100, 24)
 	a.control("EDIT", strconv.Itoa(a.cfg.SuffixChars), ctrlSuffix, 612, 364, 116, 28, 0x12000)
-	a.sectionLabel(a.window, "3  Approve applications", 24, 412, 368, 24)
-	h = a.control("STATIC", "One executable name per line", 0, 408, 416, 320, 20, 2) // SS_RIGHT
-	pSendMessage.Call(h, 0x30, a.smallFont, 1)
+	a.sectionLabel(a.window, "3  Approve applications", 24, 412, 250, 24)
+	a.button("Add running app…", idAddApp, 564, 404, 164)
 	a.control("EDIT", strings.Join(a.cfg.AllowedApps, "\r\n"), ctrlAllowed, 24, 444, 704, 80, 0x211044)
-	h = a.label("Only approved apps are read. Password fields are skipped. No clipboard, OCR, or text logs.", 24, 536, 704, 20)
-	pSendMessage.Call(h, 0x30, a.smallFont, 1)
+	h = a.label("One .exe name per line. Only approved apps are read. Password fields are skipped. No clipboard, OCR, or text logs.", 24, 536, 704, 20)
+	a.setFont(h, smallFont)
 	a.separator(24, 572, 704)
 	a.button("Test model", idTest, 24, 588, 164)
 	a.button("Open test pad", idPad, 204, 588, 164)
@@ -318,6 +296,7 @@ func (a *app) buildSettings() {
 	a.button("Save settings", idSave, 564, 588, 164)
 	a.statusLabel = a.statusText(a.window, "", 0, 24, 636, 704, 44)
 	a.shortcutLabel = a.statusText(a.window, "", 0, 24, 680, 704, 28)
+	a.refreshPending()
 }
 func windowText(w uintptr) string {
 	n, _, _ := pGetWindowTextLength.Call(w)
@@ -343,22 +322,17 @@ func (a *app) readSettings() (core.Config, error) {
 	}
 	c.Auto = checked(a.controls[ctrlAuto])
 	c.AcceptTab = checked(a.controls[ctrlTab])
-	c.AllowedApps = nil
-	for _, line := range strings.FieldsFunc(windowText(a.controls[ctrlAllowed]), func(r rune) bool { return r == '\r' || r == '\n' || r == ',' || r == ';' }) {
-		if s := strings.ToLower(strings.TrimSpace(line)); s != "" {
-			c.AllowedApps = append(c.AllowedApps, s)
-		}
-	}
+	c.AllowedApps = parseAllowedApps(windowText(a.controls[ctrlAllowed]))
 	return c, nil
 }
 func (a *app) save() bool {
 	c, e := a.readSettings()
 	if e != nil {
-		a.setStatus(e.Error())
+		a.setError(e.Error())
 		return false
 	}
 	if e = c.Validate(); e != nil {
-		a.setStatus(e.Error())
+		a.setError(e.Error())
 		return false
 	}
 	if c.HasModelConnection() {
@@ -366,23 +340,21 @@ func (a *app) save() bool {
 			return false
 		}
 		if e = c.SaveModelProfile(c.ActiveModelProfile); e != nil {
-			a.setStatus(e.Error())
+			a.setError(e.Error())
 			return false
 		}
 	}
 	if e = core.SaveConfig(a.configPath, c); e != nil {
-		a.setStatus("Settings could not be saved: " + e.Error())
+		a.setError("Settings could not be saved: " + e.Error())
 		return false
 	}
 	a.invalidate(false)
 	a.cfg = c
 	a.applyHotkeys()
 	a.refreshConnectionUI()
-	a.setStatus("Settings saved. " + a.connectionSummary())
+	a.refreshPending()
+	a.setStatusLevel(a.connectionLevel(), "Settings saved. "+a.connectionSummary())
 	return true
-}
-func (a *app) setStatus(s string) {
-	pSetWindowText.Call(a.statusLabel, uintptr(unsafe.Pointer(u16(s))))
 }
 func (a *app) post(f func()) {
 	// Never block the Windows hook/message thread. Background operations can
@@ -431,7 +403,7 @@ func (a *app) request(manual bool) {
 	} // Never complete from an API-key dialog.
 	if err := a.cfg.CheckConsent(); err != nil {
 		if manual {
-			a.notify(err.Error())
+			a.notify(levelError, err.Error())
 		}
 		return
 	}
@@ -440,14 +412,14 @@ func (a *app) request(manual bool) {
 	}
 	if !a.enabled {
 		if manual {
-			a.notify("TypeNext is paused. Click Resume in the main window, use the tray action, or press your Pause shortcut.")
+			a.notify(levelWarning, "TypeNext is paused. Click Resume in the main window, use the tray action, or press your Pause shortcut.")
 		}
 		return
 	}
 	a.invalidate(false)
 	window := foreground()
 	if window == 0 {
-		a.setStatus("Focus a textbox before requesting a continuation.")
+		a.setWarning("Focus a textbox before requesting a continuation.")
 		return
 	}
 	a.lastForeground = window
@@ -468,9 +440,9 @@ func (a *app) request(manual bool) {
 		if e != nil {
 			a.postRequest(rev, window, func() {
 				a.running = false
-				a.setStatus(e.Error())
+				a.setError(e.Error())
 				if manual {
-					a.notify(e.Error())
+					a.notify(levelError, e.Error())
 				}
 			})
 			return
@@ -485,7 +457,7 @@ func (a *app) request(manual bool) {
 		if strings.TrimSpace(snapshot.Prefix) == "" {
 			a.postRequest(rev, window, func() {
 				a.running = false
-				a.setStatus("Type a few words before requesting a continuation.")
+				a.setWarning("Type a few words before requesting a continuation.")
 			})
 			return
 		}
@@ -568,8 +540,7 @@ func (a *app) accept() {
 			if a.revision.Load() == rev {
 				a.invalidate(false)
 				if e != nil {
-					a.setStatus(e.Error())
-					a.notify(e.Error())
+					a.notify(levelError, e.Error())
 				} else {
 					a.setStatus("Continuation inserted. TypeNext did not press Enter or send a message.")
 				}
@@ -583,9 +554,9 @@ func (a *app) toggle() {
 	a.refreshPauseUI()
 	a.updateTray()
 	if a.enabled {
-		a.notify("TypeNext resumed. Only approved textboxes can be read.")
+		a.notify(levelInfo, "TypeNext resumed. Only approved textboxes can be read.")
 	} else {
-		a.notify("TypeNext paused. No textbox is being read.")
+		a.notify(levelWarning, "TypeNext paused. No textbox is being read.")
 	}
 }
 
@@ -624,30 +595,23 @@ func (a *app) tick() {
 		}
 	}
 }
-func (a *app) testModel() {
-	if a.testRunning {
-		a.setStatus("A model test is already running.")
-		return
-	}
-	if !a.save() {
-		return
-	}
-	a.startModelTest()
-}
+
+// startModelTest uses the active saved connection and never saves other edits.
 func (a *app) startModelTest() {
 	if a.testRunning {
-		a.apiMessage("An API test is already running.")
+		a.setStatus("A model test is already running.")
+		a.apiMessage(levelInfo, "A model test is already running.")
 		return
 	}
 	if err := a.cfg.CheckConsent(); err != nil {
-		a.setStatus(err.Error())
-		a.apiMessage(err.Error())
+		a.setError(err.Error())
+		a.apiMessage(levelError, err.Error())
 		return
 	}
 	a.testRunning = true
 	message := "Testing with a fixed sample sentence; no app text is read. API usage may be charged."
 	a.setStatus(message)
-	a.apiMessage(message)
+	a.apiMessage(levelInfo, message)
 	cfg := a.cfg.Clone()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(cfg.TimeoutSeconds)*time.Second)
@@ -658,15 +622,15 @@ func (a *app) startModelTest() {
 			oldURL, _ := cfg.RequestURL()
 			newURL, _ := a.cfg.RequestURL()
 			if newURL == nil || oldURL == nil || newURL.String() != oldURL.String() || cfg.Model != a.cfg.Model || cfg.ActiveModelProfile != a.cfg.ActiveModelProfile {
-				a.apiMessage("Test finished for previous settings. Test the current connection separately.")
+				a.apiMessage(levelWarning, "Test finished for previous settings. Test the current connection separately.")
 				return
 			}
-			text := "API responded: " + result
+			level, text := levelInfo, "API responded: "+result
 			if err != nil {
-				text = "Test failed: " + err.Error()
+				level, text = levelError, "Test failed: "+err.Error()
 			}
-			a.setStatus(text)
-			a.apiMessage(text)
+			a.setStatusLevel(level, text)
+			a.apiMessage(level, text)
 		})
 	}()
 }
@@ -679,7 +643,7 @@ func (a *app) inspect() {
 		detail, e := a.worker.Inspect(ctx, cfg, pad)
 		a.post(func() {
 			if e != nil {
-				a.setStatus(e.Error())
+				a.setError(e.Error())
 				if detail == "" {
 					detail = e.Error()
 				}
@@ -696,25 +660,36 @@ func (a *app) openPad() {
 		return
 	}
 	const style = 0x00CF0000
-	bounds, err := a.framedWindowBounds(style, 0, 0)
+	bounds, err := framedWindowBounds(style, 0, 0, a.scale)
 	if err != nil {
-		a.setStatus(fmt.Sprintf("Cannot size test pad: %v", err))
+		a.setError(fmt.Sprintf("Cannot size test pad: %v", err))
 		return
 	}
 	a.pad, _, err = pCreateWindowEx.Call(0, uintptr(unsafe.Pointer(u16("TypeNextWindow"))), uintptr(unsafe.Pointer(u16("TypeNext test pad — suggest: "+a.hotkeyLabel(core.HotkeySuggest)))), style, 150, 100, uintptr(bounds.Right-bounds.Left), uintptr(a.s(460)), 0, 0, a.instance, 0)
 	if a.pad == 0 {
-		a.setStatus(fmt.Sprintf("Cannot open test pad: %v", err))
+		a.setError(fmt.Sprintf("Cannot open test pad: %v", err))
 		return
 	}
+	scale := a.trackWindow(a.pad, 0).scale
+	if scale != a.scale {
+		if bounds, err = framedWindowBounds(style, 0, 0, scale); err == nil {
+			pSetWindowPos.Call(a.pad, 0, 0, 0, uintptr(bounds.Right-bounds.Left), uintptr(scaled(460, scale)), 0x16) // NOMOVE | NOZORDER | NOACTIVATE
+		}
+	}
+	a.themeWindow(a.pad)
 	sample := "This is existing text in the editor. TypeNext should read it even though it was not typed through TypeNext.\r\n\r\nDifferential privacy provides a mathematical definition of privacy. One important consideration is "
-	a.padEdit, err = createPadEdit(a.pad, a.instance, a.s(10), sample)
+	a.padEdit, err = createPadEdit(a.pad, a.instance, scaled(10, scale), sample)
 	if err != nil {
+		a.forgetWindow(a.pad)
 		pDestroyWindow.Call(a.pad)
 		a.pad = 0
-		a.setStatus(fmt.Sprintf("Cannot open test pad: %v", err))
+		a.setError(fmt.Sprintf("Cannot open test pad: %v", err))
 		return
 	}
-	pSendMessage.Call(a.padEdit, 0x30, a.font, 1)
+	pSendMessage.Call(a.padEdit, 0x30, a.font(bodyFont, scale), 1)
+	if a.theme.dark {
+		a.themeControl(a.padEdit)
+	}
 	pShowWindow.Call(a.pad, 5)
 	pSetForegroundWindow.Call(a.pad)
 	pSetFocus.Call(a.padEdit)
@@ -728,18 +703,28 @@ func windowProc(w uintptr, m uint32, wp, lp uintptr) uintptr {
 		return v
 	}
 	switch m {
-	case 0x135, 0x138: // WM_CTLCOLORBTN, WM_CTLCOLORSTATIC
-		if tag, _, _ := pGetWindowLongPtr.Call(lp, windowUserData); tag == statusSurfaceTag {
-			pSetBkColor.Call(wp, statusBackground)
-			pSetTextColor.Call(wp, statusForeground)
-			pSetBkMode.Call(wp, 2) // OPAQUE: repaint changing status text cleanly.
-			return a.statusBrush
+	case 0x14: // WM_ERASEBKGND
+		if w != a.overlay {
+			a.eraseBackground(w, wp)
 		}
-		// Match labels and checkbox captions to the shared window background.
-		// Return a solid brush so changing text also clears its previous contents.
-		pSetBkColor.Call(wp, windowBackground)
-		pSetBkMode.Call(wp, 1) // TRANSPARENT
-		return a.brush
+		return 1
+	case 0x133, 0x134, 0x135, 0x138: // WM_CTLCOLOREDIT, LISTBOX, BTN, STATIC
+		if brush, ok := a.controlColors(m, wp, lp); ok {
+			return brush
+		}
+	case 0x4e: // WM_NOTIFY
+		if result, ok := a.drawCheckbox(*(**customDraw)(unsafe.Pointer(&lp))); ok {
+			return result
+		}
+	case 0x15, 0x1a, 0x31a: // WM_SYSCOLORCHANGE, WM_SETTINGCHANGE, WM_THEMECHANGED
+		a.refreshTheme()
+	case 0x2e0: // WM_DPICHANGED
+		a.changeDPI(w, uint32(wp&0xffff), **(**rect)(unsafe.Pointer(&lp)))
+		return 0
+	case 0x2e4: // WM_GETDPISCALEDSIZE
+		if a.scaledWindowSize(w, uint32(wp), *(**struct{ W, H int32 })(unsafe.Pointer(&lp))) {
+			return 1
+		}
 	}
 	if m == a.trayMessage && m != 0 {
 		a.addTray()
@@ -752,8 +737,6 @@ func windowProc(w uintptr, m uint32, wp, lp uintptr) uintptr {
 		case 0xf:
 			a.paintOverlay(w)
 			return 0
-		case 0x14:
-			return 1
 		}
 	}
 	if w == a.apiWindow && w != 0 {
@@ -807,13 +790,14 @@ func windowProc(w uintptr, m uint32, wp, lp uintptr) uintptr {
 	if w == a.pad && w != 0 {
 		if m == 0x10 {
 			a.invalidate(false)
+			a.forgetWindow(w)
 			pDestroyWindow.Call(w)
 			a.pad = 0
 			a.padEdit = 0
 			return 0
 		}
 		if m == 5 && a.padEdit != 0 {
-			resizePadEdit(w, a.padEdit, a.s(10))
+			resizePadEdit(w, a.padEdit, scaled(10, a.scaleOf(w)))
 			return 0
 		}
 	}
@@ -850,12 +834,22 @@ func windowProc(w uintptr, m uint32, wp, lp uintptr) uintptr {
 			a.tick()
 			return 0
 		case 0x111:
-			id := int(wp & 0xffff)
+			id, notice := int(wp&0xffff), int((wp>>16)&0xffff)
 			switch id {
 			case ctrlSavedModel:
-				if int((wp>>16)&0xffff) == 1 { // CBN_SELCHANGE
+				if notice == 1 { // CBN_SELCHANGE
 					a.selectModelProfile()
 				}
+			case ctrlPause, ctrlPrefix, ctrlSuffix, ctrlAllowed:
+				if notice == 0x300 { // EN_CHANGE
+					a.refreshPending()
+				}
+			case ctrlAuto, ctrlTab:
+				if notice == 0 { // BN_CLICKED
+					a.refreshPending()
+				}
+			case idAddApp:
+				a.chooseRunningApp()
 			case idAPI, idAPINew:
 				a.openAPI(id == idAPINew)
 			case idHotkeys:
@@ -863,23 +857,26 @@ func windowProc(w uintptr, m uint32, wp, lp uintptr) uintptr {
 			case idSave:
 				a.save()
 			case idTest:
-				a.testModel()
+				a.startModelTest()
 			case idInspect:
-				if a.save() {
-					a.inspectAt = time.Now().Add(3 * time.Second)
-					a.setStatus("Switch to the target textbox now. Inspection starts in 3 seconds and sends nothing to the model.")
+				a.inspectAt = time.Now().Add(3 * time.Second)
+				message := "Switch to the target textbox now. Inspection starts in 3 seconds and sends nothing to the model."
+				if a.pendingEdits() {
+					message += " Unsaved changes are not used."
 				}
+				a.setStatus(message)
 			case idPad:
 				a.openPad()
 			case idQuit:
-				a.invalidate(false)
-				pPostQuitMessage.Call(0)
+				a.quit()
 			case idPause:
 				a.toggle()
 			}
 			return 0
 		case 0x10:
-			pShowWindow.Call(a.window, 0)
+			if a.resolvePending(a.askPending) {
+				pShowWindow.Call(a.window, 0)
+			}
 			return 0
 		case 2:
 			pPostQuitMessage.Call(0)
@@ -965,11 +962,11 @@ func (a *app) trayData() notifyIconData {
 func (a *app) addTray()    { d := a.trayData(); pShellNotifyIcon.Call(0, uintptr(unsafe.Pointer(&d))) }
 func (a *app) updateTray() { d := a.trayData(); pShellNotifyIcon.Call(1, uintptr(unsafe.Pointer(&d))) }
 func (a *app) removeTray() { d := a.trayData(); pShellNotifyIcon.Call(2, uintptr(unsafe.Pointer(&d))) }
-func (a *app) notify(s string) {
-	a.setStatus(s)
+func (a *app) notify(level severity, s string) {
+	a.setStatusLevel(level, s)
 	d := a.trayData()
 	d.Flags = 0x10
-	d.InfoFlags = 1
+	d.InfoFlags = uint32(level) + 1 // NIIF_INFO, NIIF_WARNING, NIIF_ERROR
 	copy(d.InfoTitle[:], syscall.StringToUTF16("TypeNext"))
 	v := syscall.StringToUTF16(core.Head(s, 180))
 	copy(d.Info[:], v)
@@ -1009,9 +1006,12 @@ func (a *app) hideOverlay() {
 
 // overlayContent returns the side padding and the widest usable text row.
 func (a *app) overlayContent() (padding, maximum int) {
-	padding = a.s(18)
-	return padding, a.s(560) - 2*padding
+	padding = a.px(18)
+	return padding, a.px(560) - 2*padding
 }
+
+// px scales a preview dimension for the monitor that shows the caret.
+func (a *app) px(v int) int { return scaled(v, a.scaleOf(a.overlay)) }
 
 // overlaySize fits the preview to its text and footer row, up to 560 pixels.
 // Measuring uses the same fonts and wrapping as paintOverlay. The width never
@@ -1027,14 +1027,15 @@ func (a *app) overlaySize(model, text, footer string) (width, height int) {
 		pDrawText.Call(dc, uintptr(unsafe.Pointer(u16(text))), ^uintptr(0), uintptr(unsafe.Pointer(&r)), flags|0x400|0x800)
 		return int(r.Right), int(r.Bottom)
 	}
-	content, textHeight := measure(text, a.font, 0x10)
-	row, _ := measure(footer, a.smallFont, 0x20)
+	small := a.font(smallFont, a.scaleOf(a.overlay))
+	content, textHeight := measure(text, a.font(bodyFont, a.scaleOf(a.overlay)), 0x10)
+	row, _ := measure(footer, small, 0x20)
 	if model != "" {
-		modelWidth, _ := measure(model, a.smallFont, 0x20)
-		row += a.s(16) + min(modelWidth, maximum/3)
+		modelWidth, _ := measure(model, small, 0x20)
+		row += a.px(16) + min(modelWidth, maximum/3)
 	}
 	width = max(min(max(content, row), maximum)+2*padding, a.overlayWidth)
-	height = min(max(textHeight+a.s(56), a.s(80)), a.s(420))
+	height = min(max(textHeight+a.px(56), a.px(80)), a.px(420))
 	return width, height
 }
 func (a *app) showOverlay(s core.TextContext, model, text, footer string) {
@@ -1044,11 +1045,17 @@ func (a *app) showOverlay(s core.TextContext, model, text, footer string) {
 	if a.overlay == 0 {
 		return
 	}
-	width, height := a.overlaySize(model, text, footer)
-	a.overlayWidth = width
-	x, y := int(s.X), int(s.Y)+a.s(6)
 	caretRect := rect{s.X, s.Y, s.X + 2, s.Y + 2}
 	monitor, _, _ := pMonitorFromRect.Call(uintptr(unsafe.Pointer(&caretRect)), 2)
+	if layout := a.layouts[a.overlay]; layout != nil {
+		if scale := a.monitorScale(monitor); scale != layout.scale {
+			layout.scale = scale
+			a.overlayWidth = 0
+		}
+	}
+	width, height := a.overlaySize(model, text, footer)
+	a.overlayWidth = width
+	x, y := int(s.X), int(s.Y)+a.px(6)
 	mi := monitorInfo{Size: uint32(unsafe.Sizeof(monitorInfo{}))}
 	if ok, _, _ := pGetMonitorInfo.Call(monitor, uintptr(unsafe.Pointer(&mi))); ok != 0 {
 		if x+width > int(mi.Work.Right) {
@@ -1058,7 +1065,7 @@ func (a *app) showOverlay(s core.TextContext, model, text, footer string) {
 			x = int(mi.Work.Left) + 8
 		}
 		if y+height > int(mi.Work.Bottom) {
-			y = int(s.Y-s.CaretHeight) - height - a.s(6)
+			y = int(s.Y-s.CaretHeight) - height - a.px(6)
 		}
 		if y < int(mi.Work.Top) {
 			y = int(mi.Work.Top) + 8
@@ -1074,12 +1081,14 @@ func (a *app) paintOverlay(w uintptr) {
 	var bounds rect
 	pGetClientRect.Call(w, uintptr(unsafe.Pointer(&bounds)))
 	// Keep a visible outline against both light and dark application windows.
-	pFillRect.Call(dc, uintptr(unsafe.Pointer(&bounds)), a.overlayBorderBrush)
-	border := int32(max(1, a.s(1)))
-	surface := rect{border, border, bounds.Right - border, bounds.Bottom - border}
-	pFillRect.Call(dc, uintptr(unsafe.Pointer(&surface)), a.overlayBrush)
-	strip := rect{border, border, border + int32(a.s(4)), surface.Bottom}
-	pFillRect.Call(dc, uintptr(unsafe.Pointer(&strip)), a.overlayAccentBrush)
+	pFillRect.Call(dc, uintptr(unsafe.Pointer(&bounds)), a.solidBrush(a.theme.overlayBorder))
+	border := int32(max(1, a.px(1)))
+	inside := rect{border, border, bounds.Right - border, bounds.Bottom - border}
+	pFillRect.Call(dc, uintptr(unsafe.Pointer(&inside)), a.solidBrush(a.theme.overlay.background))
+	strip := rect{border, border, border + int32(a.px(4)), inside.Bottom}
+	pFillRect.Call(dc, uintptr(unsafe.Pointer(&strip)), a.solidBrush(a.theme.overlayAccent))
+	body, small := a.font(bodyFont, a.scaleOf(w)), a.font(smallFont, a.scaleOf(w))
+	muted := a.theme.overlayMuted
 	pSetBkMode.Call(dc, 1)
 	draw := func(text string, r rect, font, color uintptr, flags uintptr) rect {
 		old, _, _ := pSelectObject.Call(dc, font)
@@ -1090,21 +1099,21 @@ func (a *app) paintOverlay(w uintptr) {
 	}
 	padding, maximum := a.overlayContent()
 	pad := int32(padding)
-	draw(a.overlayText, rect{pad, int32(a.s(16)), bounds.Right - pad, bounds.Bottom - int32(a.s(40))}, a.font, overlayForeground, 0x10)
-	footer := rect{pad, bounds.Bottom - int32(a.s(28)), bounds.Right - pad, bounds.Bottom - int32(a.s(7))}
+	draw(a.overlayText, rect{pad, int32(a.px(16)), bounds.Right - pad, bounds.Bottom - int32(a.px(40))}, body, a.theme.overlay.text, 0x10)
+	footer := rect{pad, bounds.Bottom - int32(a.px(28)), bounds.Right - pad, bounds.Bottom - int32(a.px(7))}
 	// Share one quiet footer row. Reserve the instruction width first so
 	// long model IDs cannot crowd out custom insertion shortcuts.
 	if a.overlayModel != "" {
-		measured := draw(a.overlayModel, rect{}, a.smallFont, overlayMuted, 0x20|0x400)
-		hint := draw(a.overlayFooter, rect{}, a.smallFont, overlayMuted, 0x20|0x400)
-		gap := int32(a.s(16))
+		measured := draw(a.overlayModel, rect{}, small, muted, 0x20|0x400)
+		hint := draw(a.overlayFooter, rect{}, small, muted, 0x20|0x400)
+		gap := int32(a.px(16))
 		available := max(0, footer.Right-footer.Left-hint.Right-gap)
 		modelWidth := min(measured.Right, int32(maximum/3), available)
 		modelRect := rect{footer.Right - modelWidth, footer.Top, footer.Right, footer.Bottom}
-		draw(a.overlayModel, modelRect, a.smallFont, overlayMuted, 0x20|0x2|0x8000)
+		draw(a.overlayModel, modelRect, small, muted, 0x20|0x2|0x8000)
 		footer.Right = modelRect.Left - gap
 	}
-	draw(a.overlayFooter, footer, a.smallFont, overlayMuted, 0x20|0x8000)
+	draw(a.overlayFooter, footer, small, muted, 0x20|0x8000)
 }
 
 func ShowFatal(err error) {

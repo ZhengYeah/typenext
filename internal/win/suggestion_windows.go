@@ -52,7 +52,7 @@ func (a *app) failSuggestion(snapshot core.TextContext, model, message string) {
 		footer = key + " to retry · " + footer
 	}
 	a.showOverlay(snapshot, model, message, footer)
-	a.setStatus(message)
+	a.setError(message)
 }
 
 func (a *app) dismissSuggestion() bool {

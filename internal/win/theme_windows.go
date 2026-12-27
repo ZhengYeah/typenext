@@ -30,11 +30,13 @@ var (
 type surface struct{ background, text uintptr }
 
 type palette struct {
-	dark, contrast                             bool
-	window, field, overlay                     surface
-	status                                     [3]surface // indexed by severity
-	separator                                  uintptr
-	overlayBorder, overlayAccent, overlayMuted uintptr
+	dark, contrast                            bool
+	window, field                             surface
+	status                                    [3]surface // indexed by severity
+	separator                                 uintptr
+	overlay, overlayFooter                    surface
+	overlayKey, overlayAccept                 surface // keycaps; overlayAccept marks the main key that inserts text
+	overlayBorder, overlayMuted, overlayError uintptr
 }
 
 // rgb converts 0xRRGGBB to the 0xBBGGRR byte order of a GDI COLORREF.
@@ -49,8 +51,11 @@ var lightPalette = palette{
 		levelWarning: {rgb(0xFFF0C2), rgb(0x5C4300)},
 		levelError:   {rgb(0xFCE0E2), rgb(0x8A1218)},
 	},
-	overlay:       surface{rgb(0x1E293B), rgb(0xF8FAFC)},
-	overlayBorder: rgb(0x64748B), overlayAccent: rgb(0x60A5FA), overlayMuted: rgb(0xCBD5E1),
+	overlay:       surface{rgb(0xFFFFFF), rgb(0x1B1F24)},
+	overlayFooter: surface{rgb(0xF6F8FA), rgb(0x57606A)},
+	overlayKey:    surface{rgb(0xFFFFFF), rgb(0x3D4650)},
+	overlayAccept: surface{rgb(0x1F5FD0), rgb(0xFFFFFF)},
+	overlayBorder: rgb(0xC5CAD0), overlayMuted: rgb(0x57606A), overlayError: rgb(0xB3261E),
 }
 
 var darkPalette = palette{
@@ -63,8 +68,11 @@ var darkPalette = palette{
 		levelWarning: {rgb(0x453818), rgb(0xFBE3A3)},
 		levelError:   {rgb(0x4D2427), rgb(0xFFCACD)},
 	},
-	overlay:       lightPalette.overlay,
-	overlayBorder: lightPalette.overlayBorder, overlayAccent: lightPalette.overlayAccent, overlayMuted: lightPalette.overlayMuted,
+	overlay:       surface{rgb(0x2B2F34), rgb(0xF2F4F7)},
+	overlayFooter: surface{rgb(0x24272C), rgb(0xB4BCC6)},
+	overlayKey:    surface{rgb(0x363B42), rgb(0xDDE2E8)},
+	overlayAccept: surface{rgb(0x7DB4FF), rgb(0x0B1B33)},
+	overlayBorder: rgb(0x50575F), overlayMuted: rgb(0xB4BCC6), overlayError: rgb(0xFFA8A3),
 }
 
 // contrastPalette uses only the colors chosen in the user's contrast theme.
@@ -73,9 +81,11 @@ func contrastPalette(systemColor func(int) uintptr) palette {
 	highlighted := surface{systemColor(13), systemColor(14)} // COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT
 	return palette{
 		contrast: true,
-		window:   normal, field: normal, overlay: normal,
+		window:   normal, field: normal,
 		status:    [3]surface{levelInfo: normal, levelWarning: highlighted, levelError: highlighted},
-		separator: normal.text, overlayBorder: normal.text, overlayAccent: highlighted.background, overlayMuted: normal.text,
+		separator: normal.text,
+		overlay:   normal, overlayFooter: normal, overlayKey: normal, overlayAccept: highlighted,
+		overlayBorder: normal.text, overlayMuted: normal.text, overlayError: normal.text,
 	}
 }
 
@@ -284,6 +294,7 @@ func (a *app) refreshTheme() {
 		pRedrawWindow.Call(w, 0, 0, 0x485) // INVALIDATE | ERASE | ALLCHILDREN | FRAME
 	}
 	if a.overlay != 0 {
+		a.frameOverlay()
 		pInvalidateRect.Call(a.overlay, 0, 1)
 	}
 }

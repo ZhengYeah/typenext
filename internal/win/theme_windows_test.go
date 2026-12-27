@@ -25,7 +25,9 @@ func contrastRatio(a, b uintptr) float64 {
 func TestThemeTextIsReadable(t *testing.T) {
 	for name, p := range map[string]palette{"light": lightPalette, "dark": darkPalette} {
 		surfaces := map[string]surface{
-			"window": p.window, "field": p.field, "preview": p.overlay, "preview footer": {p.overlay.background, p.overlayMuted},
+			"window": p.window, "field": p.field, "preview": p.overlay, "preview footer": p.overlayFooter,
+			"preview key": p.overlayKey, "preview accept key": p.overlayAccept,
+			"preview progress": {p.overlay.background, p.overlayMuted}, "preview failure": {p.overlay.background, p.overlayError},
 			"info": p.status[levelInfo], "warning": p.status[levelWarning], "error": p.status[levelError],
 		}
 		for part, s := range surfaces {
@@ -51,6 +53,9 @@ func TestContrastThemeUsesOnlySystemPairs(t *testing.T) {
 	normal, highlighted := surface{0x101010, 0xF0F0F0}, surface{0x00FFFF, 0x202020}
 	if p.dark || !p.contrast || p.window != normal || p.field != normal || p.overlay != normal || p.status[levelInfo] != normal {
 		t.Fatalf("ordinary surfaces do not use the window colors: %+v", p)
+	}
+	if p.overlayFooter != normal || p.overlayKey != normal || p.overlayAccept != highlighted {
+		t.Fatalf("the preview footer does not use system pairs: %+v", p)
 	}
 	if p.status[levelWarning] != highlighted || p.status[levelError] != highlighted {
 		t.Fatalf("warnings and errors do not use the highlight colors: %+v", p.status)

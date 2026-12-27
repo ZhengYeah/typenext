@@ -85,7 +85,7 @@ The Windows application's coordinator is [internal/win/app_windows.go](../intern
 | `mouseProc()` | Invalidate the current request on relevant mouse button/wheel activity. |
 | `app.trayMessageValue()`, `trayTip()`, `trayData()`, `addTray()`, `updateTray()`, `removeTray()`, `trayMenu()`, `showSettings()` | Register tray recovery messages, keep the tray tooltip and Pause/Resume action in sync with the paused state, manage tray resources/menu actions, and reopen settings. |
 | `app.notify()` | Update the main status with a severity and show a tray notification. |
-| `app.overlaySize()` / `showOverlay()` / `paintOverlay()` / `hideOverlay()` | Fit the preview to its text and footer (up to 560 unscaled pixels, never shrinking while visible), scale it for the caret's monitor, position it within the monitor work area, paint suggestion/model/instruction text, and clear it. The preview does not take keyboard focus. |
+| `app.overlaySize()` / `showOverlay()` / `paintOverlay()` / `drawOverlay()` / `hideOverlay()` | Fit the preview to its text and footer (up to 560 unscaled pixels, never shrinking while visible), scale it for the caret's monitor, position it within the monitor work area, paint it through an off-screen buffer, and clear it. `overlayState` colors progress, insertable text, and failures differently; `layoutHints()` measures and draws the footer keys. `frameOverlay()` requests rounded corners and a shadow on Windows 11; earlier versions get a square outline. The preview does not take keyboard focus. |
 
 The other Windows interaction and settings files support that coordinator:
 
@@ -204,7 +204,7 @@ To locate implementation work by feature, start with these files:
 | Change automatic-trigger timing or typing classification | `internal/win/automatic_windows.go`, `app_windows.go` (`keyboardProc()` / `tick()`), and `internal/core/endpoint.go` for remote throttling. |
 | Change how a focused textbox is read | `internal/win/uia/uia_windows.go` and `internal/win/uia/uia_context_windows.go`. |
 | Fix stale-caret or repeated-text identity behavior | `internal/win/uia/uia_identity_windows.go`, `internal/win/uia/uia_position_windows.go`, and `internal/core/text.go`. |
-| Change popup placement or appearance | `internal/win/uia/uia_geometry_windows.go`, `internal/win/native_windows.go`, `dpi_windows.go`, and `app_windows.go` (`showOverlay()` / `paintOverlay()`). |
+| Change popup placement or appearance | `internal/win/uia/uia_geometry_windows.go`, `internal/win/native_windows.go`, `dpi_windows.go`, and `app_windows.go` (`showOverlay()` / `drawOverlay()`); colors are in `theme_windows.go`. |
 | Change colors, themes, or status severity | `internal/win/theme_windows.go` and `internal/win/status_windows.go`. |
 | Change PowerPoint support | `internal/win/powerpoint_windows.go`. |
 | Change acceptance, cancellation, or failure behavior | `internal/win/app_windows.go`, `suggestion_windows.go`, `internal/win/uia/uia_windows.go`, and `internal/win/native_windows.go`. |

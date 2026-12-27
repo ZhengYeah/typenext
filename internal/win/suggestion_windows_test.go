@@ -5,7 +5,7 @@ package win
 import (
 	"context"
 	"errors"
-	"strings"
+	"reflect"
 	"testing"
 	"time"
 	"typenext/internal/core"
@@ -87,7 +87,7 @@ func TestFailedSuggestionStaysVisibleButCannotBeAcceptedOrRevived(t *testing.T) 
 	if a.running || a.candidateReady || a.snapshot != nil || a.suggestion != "" || a.autoArmed || ctx.Err() != context.Canceled {
 		t.Fatal("failed preview left an acceptable or pending request")
 	}
-	if a.overlayText != readErr.Error() || !strings.Contains(a.overlayFooter, "Esc to dismiss") {
+	if last := len(a.overlayHints) - 1; a.overlayState != overlayFailed || a.overlayText != readErr.Error() || last < 0 || !reflect.DeepEqual(a.overlayHints[last], dismissHint) {
 		t.Fatal("failure disappeared without a visible reason")
 	}
 	a.accept() // A failure card must not start insertion, even via a shortcut.

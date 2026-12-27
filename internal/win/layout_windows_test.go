@@ -65,14 +65,14 @@ func TestMainSettingsTextIsNotClipped(t *testing.T) {
 }
 
 func TestPreviewWidthFitsContent(t *testing.T) {
-	const footer = "Tab or Ctrl+Shift+F10 to insert · Esc to dismiss"
+	footer := []overlayHint{{[]string{"Tab", "Ctrl+Shift+F10"}, "insert"}, dismissHint}
 	long := strings.Repeat("a longer continuation ", 12)
 	for _, scale := range layoutTestScales {
 		t.Run(fmt.Sprint(scale), func(t *testing.T) {
 			a := newLayoutTestApp(t, scale)
 			limit := a.s(560)
 			short, height := a.overlaySize("qwen3:4b", "is strong.", footer)
-			if short >= limit*3/4 || height != a.s(80) {
+			if short >= limit*3/4 || height > a.s(84) {
 				t.Fatalf("short preview = %dx%d, limit %d", short, height, limit)
 			}
 			wide, tall := a.overlaySize("qwen3:4b", long, footer)

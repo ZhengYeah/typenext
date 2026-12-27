@@ -54,40 +54,43 @@ type app struct {
 	lastRemoteRequest time.Time
 	testRunning       bool
 
-	window, overlay, pad, padEdit            uintptr
-	instance, icon, smallIcon                uintptr
-	theme                                    palette
-	brushes                                  map[uintptr]uintptr
-	fonts                                    map[fontKey]uintptr
-	layouts                                  map[uintptr]*windowLayout
-	placements                               map[uintptr]placement
-	cfg                                      core.Config
-	configPath                               string
-	controls                                 map[int]uintptr
-	askingPending                            bool
-	statusLabel                              uintptr
-	shortcutLabel, hotkeyWindow              uintptr
-	hotkeys                                  *core.HotkeySet
-	hotkeyStates                             []core.HotkeyStatus
-	jobs                                     chan func()
-	worker                                   *uia.Worker
-	client                                   *core.Client
-	revision                                 atomic.Uint64
-	cancel                                   context.CancelFunc
-	snapshot                                 *core.TextContext
-	suggestion                               string
-	candidateReady                           bool
-	tabAcceptHeld                            bool
-	running                                  bool
-	enabled                                  bool
-	lastActivity                             time.Time
-	autoArmed                                bool
-	lastForeground                           uintptr
-	overlayModel, overlayText, overlayFooter string
-	overlayWidth                             int
-	inspectAt                                time.Time
-	trayMessage                              uint32
-	scale                                    float64 // System scale; see scaleOf for each window.
+	window, overlay, pad, padEdit uintptr
+	instance, icon, smallIcon     uintptr
+	theme                         palette
+	brushes                       map[uintptr]uintptr
+	fonts                         map[fontKey]uintptr
+	layouts                       map[uintptr]*windowLayout
+	placements                    map[uintptr]placement
+	cfg                           core.Config
+	configPath                    string
+	controls                      map[int]uintptr
+	askingPending                 bool
+	statusLabel                   uintptr
+	shortcutLabel, hotkeyWindow   uintptr
+	hotkeys                       *core.HotkeySet
+	hotkeyStates                  []core.HotkeyStatus
+	jobs                          chan func()
+	worker                        *uia.Worker
+	client                        *core.Client
+	revision                      atomic.Uint64
+	cancel                        context.CancelFunc
+	snapshot                      *core.TextContext
+	suggestion                    string
+	candidateReady                bool
+	tabAcceptHeld                 bool
+	running                       bool
+	enabled                       bool
+	lastActivity                  time.Time
+	autoArmed                     bool
+	lastForeground                uintptr
+	overlayState                  overlayState
+	overlayModel, overlayText     string
+	overlayHints                  []overlayHint
+	overlayWidth                  int
+	overlayFramed                 bool // Windows draws the rounded outline and shadow.
+	inspectAt                     time.Time
+	trayMessage                   uint32
+	scale                         float64 // System scale; see scaleOf for each window.
 }
 
 var currentApp *app
@@ -151,6 +154,7 @@ func Run() error {
 		return fmt.Errorf("create suggestion window: %v", e)
 	}
 	a.trackWindow(a.overlay, 0)
+	a.frameOverlay()
 	a.trayMessageValue()
 	a.addTray()
 	defer a.removeTray()
@@ -468,7 +472,7 @@ func (a *app) request(manual bool) {
 				u, _ := cfg.RequestURL()
 				title, detail = "Generating via API…", "Sending approved context to "+u.Host
 			}
-			a.showOverlay(snapshot, cfg.Model, title+"\n"+detail, "Esc to cancel · never inserted automatically")
+			a.showOverlay(snapshot, overlayWorking, cfg.Model, title+"\n"+detail, overlayHint{[]string{"Esc"}, "cancel"}, overlayHint{text: "Never inserted automatically"})
 		})
 		last := time.Time{}
 		result, e := a.client.Complete(ctx, cfg, snapshot, func(partial string) {
@@ -477,7 +481,7 @@ func (a *app) request(manual bool) {
 			}
 			last = time.Now()
 			a.postRequest(rev, window, func() {
-				a.showOverlay(snapshot, cfg.Model, partial, "Wait for completion · Esc to dismiss")
+				a.showOverlay(snapshot, overlayWorking, cfg.Model, partial, dismissHint, overlayHint{text: "Writing…"})
 			})
 		})
 		if e != nil {
@@ -492,7 +496,7 @@ func (a *app) request(manual bool) {
 		}
 		// A second read catches edits/focus changes that did not generate a key event.
 		a.postRequest(rev, window, func() {
-			a.showOverlay(snapshot, cfg.Model, result, "Checking textbox · Esc to dismiss")
+			a.showOverlay(snapshot, overlayWorking, cfg.Model, result, dismissHint, overlayHint{text: "Checking textbox…"})
 		})
 		checkCtx, checkCancel := context.WithTimeout(ctx, 3*time.Second)
 		fresh, e := verifySuggestionContext(checkCtx, snapshot, func(ctx context.Context) (core.TextContext, error) {
@@ -508,8 +512,7 @@ func (a *app) request(manual bool) {
 			a.snapshot = &fresh
 			a.suggestion = result
 			a.candidateReady = true
-			footer := a.acceptHint()
-			a.showOverlay(fresh, cfg.Model, result, footer)
+			a.showOverlay(fresh, overlayReady, cfg.Model, result, a.acceptHint()...)
 			a.setStatus(fmt.Sprintf("Suggestion ready for %s. %d characters before / %d after the caret.", fresh.Process, len([]rune(fresh.Prefix)), len([]rune(fresh.Suffix))))
 		})
 	}()
@@ -994,54 +997,145 @@ func (a *app) trayMenu() {
 	pPostMessage.Call(a.window, 0, 0, 0)
 }
 
+// overlayState separates text that can be inserted from progress and failures.
+type overlayState int
+
+const (
+	overlayWorking overlayState = iota
+	overlayReady
+	overlayFailed
+)
+
+// overlayHint is one footer entry: alternative keys, then what they do.
+type overlayHint struct {
+	keys []string
+	text string
+}
+
+var dismissHint = overlayHint{[]string{"Esc"}, "dismiss"}
+
 func (a *app) hideOverlay() {
-	if a.overlay != 0 && (a.overlayModel != "" || a.overlayText != "" || a.overlayFooter != "") {
+	if a.overlay != 0 && (a.overlayModel != "" || a.overlayText != "" || len(a.overlayHints) != 0) {
 		pShowWindow.Call(a.overlay, 0)
 	}
+	a.overlayState = overlayWorking
 	a.overlayModel = ""
 	a.overlayText = ""
-	a.overlayFooter = ""
+	a.overlayHints = nil
 	a.overlayWidth = 0
+}
+
+// frameOverlay asks Windows 11 for rounded corners, which include a shadow.
+// Earlier versions refuse, and drawOverlay then paints a square outline.
+func (a *app) frameOverlay() {
+	round, border := uint32(2), uint32(a.theme.overlayBorder)                            // DWMWCP_ROUND
+	hr, _, _ := pDwmSetAttribute.Call(a.overlay, 33, uintptr(unsafe.Pointer(&round)), 4) // DWMWA_WINDOW_CORNER_PREFERENCE
+	if hr == 0 {
+		hr, _, _ = pDwmSetAttribute.Call(a.overlay, 34, uintptr(unsafe.Pointer(&border)), 4) // DWMWA_BORDER_COLOR
+	}
+	a.overlayFramed = hr == 0
 }
 
 // overlayContent returns the side padding and the widest usable text row.
 func (a *app) overlayContent() (padding, maximum int) {
-	padding = a.px(18)
+	padding = a.px(16)
 	return padding, a.px(560) - 2*padding
 }
 
 // px scales a preview dimension for the monitor that shows the caret.
 func (a *app) px(v int) int { return scaled(v, a.scaleOf(a.overlay)) }
 
+// Unscaled preview dimensions shared by overlaySize and drawOverlay.
+const (
+	overlayTextTop      = 12
+	overlayTextBottom   = 12
+	overlayFooterHeight = 34
+	overlayModelGap     = 20
+)
+
+// drawLine draws one line of text, or only measures it when flags has DT_CALCRECT.
+func drawLine(dc uintptr, text string, r rect, font, color, flags uintptr) rect {
+	old, _, _ := pSelectObject.Call(dc, font)
+	defer pSelectObject.Call(dc, old)
+	pSetTextColor.Call(dc, color)
+	pDrawText.Call(dc, uintptr(unsafe.Pointer(u16(text))), ^uintptr(0), uintptr(unsafe.Pointer(&r)), flags|0x20|0x800) // SINGLELINE | NOPREFIX
+	return r
+}
+
+// layoutHints walks the footer entries from left to right and returns their
+// total width. With paint set, it also draws them inside row.
+func (a *app) layoutHints(dc uintptr, hints []overlayHint, row rect, paint bool) int {
+	font := a.font(smallFont, a.scaleOf(a.overlay))
+	x := row.Left
+	text := func(s string, inset int32, color uintptr) {
+		width := drawLine(dc, s, rect{}, font, color, 0x400).Right // CALCRECT
+		if paint {
+			r := rect{x + inset, row.Top, min(x+inset+width, row.Right), row.Bottom}
+			drawLine(dc, s, r, font, color, 0x4|0x8000) // VCENTER | END_ELLIPSIS
+		}
+		x += width + 2*inset
+	}
+	for i, hint := range hints {
+		if i > 0 {
+			x += int32(a.px(14))
+		}
+		for j, key := range hint.keys {
+			colors, border := a.theme.overlayKey, a.theme.overlayBorder
+			if i == 0 && j == 0 && a.overlayState == overlayReady {
+				colors, border = a.theme.overlayAccept, a.theme.overlayAccept.background
+			}
+			inset := int32(a.px(6))
+			if paint {
+				width := drawLine(dc, key, rect{}, font, colors.text, 0x400).Right + 2*inset
+				height := int32(a.px(20))
+				top := row.Top + (row.Bottom-row.Top-height)/2
+				a.drawKeycap(dc, rect{x, top, x + width, top + height}, colors.background, border)
+			}
+			text(key, inset, colors.text)
+			x += int32(a.px(5))
+		}
+		text(hint.text, 0, a.theme.overlayFooter.text)
+	}
+	return int(x - row.Left)
+}
+
+func (a *app) drawKeycap(dc uintptr, r rect, fill, border uintptr) {
+	pen, _, _ := pCreatePen.Call(0, uintptr(max(1, a.px(1))), border)
+	defer pDeleteObject.Call(pen)
+	oldPen, _, _ := pSelectObject.Call(dc, pen)
+	defer pSelectObject.Call(dc, oldPen)
+	oldBrush, _, _ := pSelectObject.Call(dc, a.solidBrush(fill))
+	defer pSelectObject.Call(dc, oldBrush)
+	corner := uintptr(a.px(6))
+	pRoundRect.Call(dc, uintptr(int64(r.Left)), uintptr(int64(r.Top)), uintptr(int64(r.Right)), uintptr(int64(r.Bottom)), corner, corner)
+}
+
 // overlaySize fits the preview to its text and footer row, up to 560 pixels.
-// Measuring uses the same fonts and wrapping as paintOverlay. The width never
+// Measuring uses the same fonts and wrapping as drawOverlay. The width never
 // shrinks while a preview is visible, so streamed text does not make it jitter.
-func (a *app) overlaySize(model, text, footer string) (width, height int) {
+func (a *app) overlaySize(model, text string, hints []overlayHint) (width, height int) {
 	dc, _, _ := pGetDC.Call(a.overlay)
 	defer pReleaseDC.Call(a.overlay, dc)
 	padding, maximum := a.overlayContent()
-	measure := func(text string, font, flags uintptr) (int, int) {
-		old, _, _ := pSelectObject.Call(dc, font)
-		defer pSelectObject.Call(dc, old)
-		r := rect{Right: int32(maximum)}
-		pDrawText.Call(dc, uintptr(unsafe.Pointer(u16(text))), ^uintptr(0), uintptr(unsafe.Pointer(&r)), flags|0x400|0x800)
-		return int(r.Right), int(r.Bottom)
-	}
-	small := a.font(smallFont, a.scaleOf(a.overlay))
-	content, textHeight := measure(text, a.font(bodyFont, a.scaleOf(a.overlay)), 0x10)
-	row, _ := measure(footer, small, 0x20)
+	body, small := a.font(bodyFont, a.scaleOf(a.overlay)), a.font(smallFont, a.scaleOf(a.overlay))
+	content := rect{Right: int32(maximum)}
+	old, _, _ := pSelectObject.Call(dc, body)
+	pDrawText.Call(dc, uintptr(unsafe.Pointer(u16(text))), ^uintptr(0), uintptr(unsafe.Pointer(&content)), 0x10|0x400|0x800) // WORDBREAK | CALCRECT | NOPREFIX
+	pSelectObject.Call(dc, old)
+	row := a.layoutHints(dc, hints, rect{}, false)
 	if model != "" {
-		modelWidth, _ := measure(model, small, 0x20)
-		row += a.px(16) + min(modelWidth, maximum/3)
+		modelWidth := int(drawLine(dc, model, rect{}, small, 0, 0x400).Right)
+		row += a.px(overlayModelGap) + min(modelWidth, maximum/3)
 	}
-	width = max(min(max(content, row), maximum)+2*padding, a.overlayWidth)
-	height = min(max(textHeight+a.px(56), a.px(80)), a.px(420))
+	width = max(min(max(int(content.Right), row), maximum)+2*padding, a.overlayWidth)
+	height = min(int(content.Bottom)+a.px(overlayTextTop)+a.px(overlayTextBottom)+a.px(overlayFooterHeight), a.px(420))
 	return width, height
 }
-func (a *app) showOverlay(s core.TextContext, model, text, footer string) {
+func (a *app) showOverlay(s core.TextContext, state overlayState, model, text string, hints ...overlayHint) {
+	a.overlayState = state
 	a.overlayModel = model
 	a.overlayText = text
-	a.overlayFooter = footer
+	a.overlayHints = hints
 	if a.overlay == 0 {
 		return
 	}
@@ -1053,7 +1147,7 @@ func (a *app) showOverlay(s core.TextContext, model, text, footer string) {
 			a.overlayWidth = 0
 		}
 	}
-	width, height := a.overlaySize(model, text, footer)
+	width, height := a.overlaySize(model, text, hints)
 	a.overlayWidth = width
 	x, y := int(s.X), int(s.Y)+a.px(6)
 	mi := monitorInfo{Size: uint32(unsafe.Sizeof(monitorInfo{}))}
@@ -1074,46 +1168,69 @@ func (a *app) showOverlay(s core.TextContext, model, text, footer string) {
 	pSetWindowPos.Call(a.overlay, ^uintptr(0), uintptr(int64(x)), uintptr(int64(y)), uintptr(width), uintptr(height), 0x50)
 	pInvalidateRect.Call(a.overlay, 0, 1)
 }
+
+// paintOverlay copies a finished image to the screen in one step, because
+// clearing the window for each streamed update would make the text flicker.
 func (a *app) paintOverlay(w uintptr) {
 	var ps paintStruct
 	dc, _, _ := pBeginPaint.Call(w, uintptr(unsafe.Pointer(&ps)))
 	defer pEndPaint.Call(w, uintptr(unsafe.Pointer(&ps)))
 	var bounds rect
 	pGetClientRect.Call(w, uintptr(unsafe.Pointer(&bounds)))
-	// Keep a visible outline against both light and dark application windows.
-	pFillRect.Call(dc, uintptr(unsafe.Pointer(&bounds)), a.solidBrush(a.theme.overlayBorder))
-	border := int32(max(1, a.px(1)))
-	inside := rect{border, border, bounds.Right - border, bounds.Bottom - border}
-	pFillRect.Call(dc, uintptr(unsafe.Pointer(&inside)), a.solidBrush(a.theme.overlay.background))
-	strip := rect{border, border, border + int32(a.px(4)), inside.Bottom}
-	pFillRect.Call(dc, uintptr(unsafe.Pointer(&strip)), a.solidBrush(a.theme.overlayAccent))
-	body, small := a.font(bodyFont, a.scaleOf(w)), a.font(smallFont, a.scaleOf(w))
-	muted := a.theme.overlayMuted
-	pSetBkMode.Call(dc, 1)
-	draw := func(text string, r rect, font, color uintptr, flags uintptr) rect {
-		old, _, _ := pSelectObject.Call(dc, font)
-		defer pSelectObject.Call(dc, old)
-		pSetTextColor.Call(dc, color)
-		pDrawText.Call(dc, uintptr(unsafe.Pointer(u16(text))), ^uintptr(0), uintptr(unsafe.Pointer(&r)), flags|0x800)
-		return r
+	buffer, _, _ := pCreateCompatibleDC.Call(dc)
+	defer pDeleteDC.Call(buffer)
+	bitmap, _, _ := pCreateCompatibleBitmap.Call(dc, uintptr(bounds.Right), uintptr(bounds.Bottom))
+	if buffer == 0 || bitmap == 0 {
+		pDeleteObject.Call(bitmap)
+		a.drawOverlay(dc, bounds)
+		return
 	}
+	defer pDeleteObject.Call(bitmap)
+	old, _, _ := pSelectObject.Call(buffer, bitmap)
+	defer pSelectObject.Call(buffer, old)
+	a.drawOverlay(buffer, bounds)
+	pBitBlt.Call(dc, 0, 0, uintptr(bounds.Right), uintptr(bounds.Bottom), buffer, 0, 0, 0x00cc0020) // SRCCOPY
+}
+
+func (a *app) drawOverlay(dc uintptr, bounds rect) {
+	fill := func(r rect, color uintptr) {
+		pFillRect.Call(dc, uintptr(unsafe.Pointer(&r)), a.solidBrush(color))
+	}
+	line := int32(max(1, a.px(1)))
+	footerTop := bounds.Bottom - int32(a.px(overlayFooterHeight))
+	fill(bounds, a.theme.overlay.background)
+	fill(rect{0, footerTop, bounds.Right, bounds.Bottom}, a.theme.overlayFooter.background)
+	fill(rect{0, footerTop, bounds.Right, footerTop + line}, a.theme.overlayBorder)
+	if !a.overlayFramed {
+		for _, edge := range []rect{
+			{0, 0, bounds.Right, line}, {0, bounds.Bottom - line, bounds.Right, bounds.Bottom},
+			{0, 0, line, bounds.Bottom}, {bounds.Right - line, 0, bounds.Right, bounds.Bottom},
+		} {
+			fill(edge, a.theme.overlayBorder)
+		}
+	}
+	pSetBkMode.Call(dc, 1)
 	padding, maximum := a.overlayContent()
 	pad := int32(padding)
-	draw(a.overlayText, rect{pad, int32(a.px(16)), bounds.Right - pad, bounds.Bottom - int32(a.px(40))}, body, a.theme.overlay.text, 0x10)
-	footer := rect{pad, bounds.Bottom - int32(a.px(28)), bounds.Right - pad, bounds.Bottom - int32(a.px(7))}
-	// Share one quiet footer row. Reserve the instruction width first so
-	// long model IDs cannot crowd out custom insertion shortcuts.
+
+	// Only text that can be inserted uses the full text color.
+	pSetTextColor.Call(dc, [...]uintptr{overlayWorking: a.theme.overlayMuted, overlayReady: a.theme.overlay.text, overlayFailed: a.theme.overlayError}[a.overlayState])
+	content := rect{pad, int32(a.px(overlayTextTop)), bounds.Right - pad, footerTop - int32(a.px(overlayTextBottom))}
+	old, _, _ := pSelectObject.Call(dc, a.font(bodyFont, a.scaleOf(a.overlay)))
+	pDrawText.Call(dc, uintptr(unsafe.Pointer(u16(a.overlayText))), ^uintptr(0), uintptr(unsafe.Pointer(&content)), 0x10|0x800|0x2000|0x8000) // WORDBREAK | NOPREFIX | EDITCONTROL | END_ELLIPSIS
+	pSelectObject.Call(dc, old)
+
+	// Reserve the key hints first so long model IDs cannot crowd out custom
+	// insertion shortcuts.
+	footer := rect{pad, footerTop + line, bounds.Right - pad, bounds.Bottom}
+	used := int32(a.layoutHints(dc, a.overlayHints, footer, true))
 	if a.overlayModel != "" {
-		measured := draw(a.overlayModel, rect{}, small, muted, 0x20|0x400)
-		hint := draw(a.overlayFooter, rect{}, small, muted, 0x20|0x400)
-		gap := int32(a.px(16))
-		available := max(0, footer.Right-footer.Left-hint.Right-gap)
-		modelWidth := min(measured.Right, int32(maximum/3), available)
-		modelRect := rect{footer.Right - modelWidth, footer.Top, footer.Right, footer.Bottom}
-		draw(a.overlayModel, modelRect, small, muted, 0x20|0x2|0x8000)
-		footer.Right = modelRect.Left - gap
+		small, muted := a.font(smallFont, a.scaleOf(a.overlay)), a.theme.overlayFooter.text
+		measured := drawLine(dc, a.overlayModel, rect{}, small, muted, 0x400)
+		available := max(0, footer.Right-footer.Left-used-int32(a.px(overlayModelGap)))
+		footer.Left = footer.Right - min(measured.Right, int32(maximum/3), available)
+		drawLine(dc, a.overlayModel, footer, small, muted, 0x2|0x4|0x8000) // RIGHT | VCENTER | END_ELLIPSIS
 	}
-	draw(a.overlayFooter, footer, small, muted, 0x20|0x8000)
 }
 
 func ShowFatal(err error) {

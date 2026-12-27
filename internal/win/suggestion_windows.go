@@ -47,11 +47,11 @@ func verifySuggestionContext(ctx context.Context, expected core.TextContext, cap
 // Invalidate first so queued streaming callbacks cannot revive the old result.
 func (a *app) failSuggestion(snapshot core.TextContext, model, message string) {
 	a.invalidate(false)
-	footer := "Esc to dismiss"
+	hints := []overlayHint{dismissHint}
 	if key := a.hotkeyLabel(core.HotkeySuggest); key != "off" && key != "unavailable" {
-		footer = key + " to retry · " + footer
+		hints = []overlayHint{{[]string{key}, "retry"}, dismissHint}
 	}
-	a.showOverlay(snapshot, model, message, footer)
+	a.showOverlay(snapshot, overlayFailed, model, message, hints...)
 	a.setError(message)
 }
 

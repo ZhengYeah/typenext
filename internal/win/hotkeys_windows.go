@@ -82,7 +82,7 @@ func (a *app) hotkeyLabel(id int) string {
 	}
 	return "off"
 }
-func (a *app) acceptHint() string {
+func (a *app) acceptHint() []overlayHint {
 	var options []string
 	if a.cfg.AcceptTab {
 		options = append(options, "Tab")
@@ -93,9 +93,9 @@ func (a *app) acceptHint() string {
 		}
 	}
 	if len(options) == 0 {
-		return "No accept key: configure Shortcuts or enable Tab in settings"
+		return []overlayHint{{text: "No accept key: configure Shortcuts or enable Tab in settings"}}
 	}
-	return strings.Join(options, " or ") + " to insert · Esc to dismiss"
+	return []overlayHint{{options, "insert"}, dismissHint}
 }
 func (a *app) acceptShortcutLabel() string {
 	extra := a.hotkeyLabel(core.HotkeyAccept)
